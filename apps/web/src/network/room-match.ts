@@ -33,6 +33,8 @@ import { defaultBurgerDifficulty, readBurgerDifficulty } from '../games/burger/b
 import type { BurgerDifficulty } from '../games/burger/balance.ts';
 import { elapsedPlaySeconds } from '../../../../packages/protocol/profile.ts';
 import type { MatchReport } from '../../../../packages/protocol/profile.ts';
+import { readStartrailRound, readStartrailSettings, startrailOutcome, startrailStages } from '../games/startrail/round.ts';
+import type { StartrailRound, StartrailSettings } from '../games/startrail/round.ts';
 
 export type Match = { id: string; game: RoomGame; hostColor: Stone; startedAt: number; finishedAt: number; allowDoubleThree: boolean; overline: OmokOverline;
   history: number[]; physics?: FlickRound; physicsSeats?: Role[]; flickSettings?: FlickSettings; power?: FlickPower;
@@ -43,6 +45,7 @@ export type Match = { id: string; game: RoomGame; hostColor: Stone; startedAt: n
   slime?: OrbitRound;
   moleConfig?: MoleSettings; mole?: MoleRound;
   burgerMinutes?: BurgerMinutes; burgerMode?: BurgerMode; burgerDifficulty?: BurgerDifficulty; burger?: BurgerRound; burgerTeams?: RoomTeam[];
+  startrailConfig?: StartrailSettings; startrail?: StartrailRound;
   mockSeats?: Role[];
   turnLimit: TurnLimit; deadline: number; beginsAt?: number; clockOffset?: number; pausedAt?: number; pausedMs?: number;
   disconnectedSeats?: Role[] };
@@ -54,6 +57,7 @@ export function lobbyMatch(game: RoomGame, settings: MatchSettings): Match {
     turnLimit: isTurnBasedGame(game) ? turnLimit : 0, sketchConfig: game === 'sketch' ? sketch : undefined,
     liarConfig: game === 'liar' ? liar : undefined,
     moleConfig: game === 'mole' ? mole : undefined,
+    startrailConfig: game === 'startrail' ? { ...settings.startrail, companion: false } : undefined,
     burgerMinutes: game === 'burger' ? settings.burger : undefined,
     burgerMode: game === 'burger' ? settings.burgerMode : undefined,
     burgerTeams: game === 'burger' && settings.burgerMode === 'teams' ? fillRoomTeams([], ['host']) : undefined,
@@ -71,7 +75,7 @@ export function inRound(match: Match, role: Role) {
   return !match.mockSeats?.includes(role) && (!match.puzzle || match.puzzle.players.includes(role)) && (!match.physicsSeats || match.physicsSeats.includes(role))
     && (!match.sketch || match.sketch.players.includes(role)) && (!match.liar || match.liar.players.includes(role))
     && (!match.slime || match.slime.players.includes(role)) && (!match.mole || match.mole.players.includes(role))
-    && (!match.burger || match.burger.players.includes(role));
+    && (!match.burger || match.burger.players.includes(role)) && (!match.startrail || match.startrail.players.includes(role));
 }
 
 export function sharesTouchSurface(match: Pick<Match, 'game' | 'burgerMode' | 'burger' | 'puzzleConfig'>, from?: Role, to?: Role) {
@@ -85,6 +89,7 @@ export function sharesTouchSurface(match: Pick<Match, 'game' | 'burgerMode' | 'b
 }
 
 export function mockSeatsFor(game: RoomGame, participants: readonly Participant[], count: number, mode?: BurgerMode) {
+  if (game === 'startrail') return [];
   const taken = new Set<Role>(['host', ...participants.map(player => player.role)]);
   return roomRoles.filter(role => !taken.has(role)).slice(0, Math.max(0, Math.min(count, roomPlayerCapacity(game, mode) - taken.size)));
 }
@@ -118,6 +123,7 @@ export function matchWinner(match: Match) {
 
 export function matchOutcome(match: Match, role: Role): Exclude<MatchOutcome, 'practice'> | undefined {
   if (!match.finishedAt) return;
+  if (match.startrail) return startrailOutcome(match.startrail, role);
   if (match.burger) return burgerOutcome(match.burger, role);
   if (match.mole) return moleOutcome(match.mole, role);
   if (match.slime) return orbitOutcome(match.slime, role);
@@ -177,6 +183,7 @@ export function resumeMatchClock(match: Match, now: number): Match {
 }
 
 function matchRevision(match: Match) {
+  if (match.startrail) return startrailStages.indexOf(match.startrail.stage);
   return match.burger?.revision ?? match.mole?.revision ?? match.slime?.revision ?? match.liar?.revision ?? match.sketch?.revision ?? match.puzzle?.revision ?? match.physics?.revision ?? match.history.length;
 }
 
@@ -228,6 +235,10 @@ export function readMatchSnapshot(raw: unknown, current: Match, receivedAt: numb
   if (game === 'slime' && (Boolean(raw.startedAt) !== Boolean(slime) || Boolean(raw.finishedAt) !== Boolean(slime?.winner)
     || mockSeats?.some(role => slime && !slime.players.includes(role)))) return;
   const moleConfig = game === 'mole' && 'moleConfig' in raw ? readMoleSettings(raw.moleConfig) : undefined;
+  const startrailConfig = game === 'startrail' && 'startrailConfig' in raw ? readStartrailSettings(raw.startrailConfig) : undefined;
+  const startrail = game === 'startrail' && 'startrail' in raw ? readStartrailRound(raw.startrail) : undefined;
+  if (game === 'startrail' && (!startrailConfig || startrailConfig.companion || Boolean(raw.startedAt) !== Boolean(startrail)
+    || Boolean(raw.finishedAt) !== Boolean(startrail?.result) || mockSeats?.length)) return;
   const burgerMinutes = game === 'burger' && 'burgerMinutes' in raw ? readBurgerMinutes(raw.burgerMinutes) : undefined;
   const burgerDifficulty = game === 'burger' ? ('burgerDifficulty' in raw && raw.burgerDifficulty !== undefined
     ? readBurgerDifficulty(raw.burgerDifficulty) : defaultBurgerDifficulty) : undefined;
@@ -297,7 +308,8 @@ export function readMatchSnapshot(raw: unknown, current: Match, receivedAt: numb
   const next: Match = { id: raw.id, game, hostColor: nextHostColor, startedAt: raw.startedAt, finishedAt: raw.finishedAt, allowDoubleThree: raw.allowDoubleThree,
     overline: nextOverline, history, physics, power, surrendered: endedBySurrender, timedOut: timeoutColor, timeoutPending: pending,
     turnLimit: nextLimit, deadline: nextDeadlineAt, beginsAt, clockOffset, pausedAt, pausedMs, disconnectedSeats,
-    puzzleConfig, puzzle, sketchConfig, sketch, liarConfig, liar, slime, moleConfig, mole, burgerMinutes, burgerMode, burgerDifficulty, burger, burgerTeams, flickSettings, physicsSeats, mockSeats };
+    puzzleConfig, puzzle, sketchConfig, sketch, liarConfig, liar, slime, moleConfig, mole, burgerMinutes, burgerMode, burgerDifficulty, burger, burgerTeams,
+    startrailConfig, startrail, flickSettings, physicsSeats, mockSeats };
   if (pending && (!nextLimit || pending.color !== matchTurn(next))) return;
   if (disconnectedSeats?.some(role => !inRound(next, role))) return;
   if (followsSnapshot(current, next)) return next;

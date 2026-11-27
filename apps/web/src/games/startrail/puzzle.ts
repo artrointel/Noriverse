@@ -1,4 +1,5 @@
 import type { InteractionChallenge } from './challenge.ts';
+import { sceneText } from './labels.ts';
 import type { Box, Point } from './outpost.ts';
 import { screen } from './outpost.ts';
 
@@ -60,7 +61,7 @@ function label(ctx: CanvasRenderingContext2D, value: string, x: number, y: numbe
   ctx.fillText(value, x, y);
 }
 
-export function piecePuzzle(image: CanvasImageSource, size: number, title: string): InteractionChallenge {
+export function piecePuzzle(image: CanvasImageSource, size: number): InteractionChallenge {
   const layout = createGridPuzzle(size);
   const cell = board.width / size;
   const columns = Math.max(4, size);
@@ -106,23 +107,25 @@ export function piecePuzzle(image: CanvasImageSource, size: number, title: strin
       return layout.solved ? 'solved' : correct ? 'placed' : 'miss';
     },
     cancelDrag() { drag = undefined; },
-    draw(ctx, time) {
+    draw(ctx, time, language = 'ko') {
+      const local = sceneText[language];
       ctx.save();
+      const opacity = ctx.globalAlpha;
       ctx.fillStyle = '#020c1990'; ctx.fillRect(0, 0, screen.width, screen.height);
       const panel = new Path2D();
       panel.roundRect(64, 27, 361, 218, 9);
       ctx.fillStyle = '#081b2aed'; ctx.fill(panel);
       ctx.strokeStyle = '#5a9faa'; ctx.lineWidth = 1; ctx.stroke(panel);
-      label(ctx, title, 82, 45, 13, '#e8fbff');
+      label(ctx, local('발전기 · 회로 복구', 'Generator · Circuit repair'), 82, 45, 13, '#e8fbff');
       label(ctx, `${layout.progress} / ${layout.count}`, 259, 67, 11, '#a7e8df');
-      label(ctx, 'ESC / 닫기', 357, 231, 8, '#8dc2c8');
+      label(ctx, local('ESC / 닫기', 'ESC / Close'), 357, 231, 8, '#8dc2c8');
       label(ctx, '×', dismiss.x + 8, dismiss.y + 10, 15, '#cdebf4');
-      label(ctx, '조각을 빈칸에 끌어 놓으세요', 257, 195, 9, '#b3d4d9');
-      label(ctx, '수리 중에도 공격받을 수 있어요', 257, 210, 8, '#ffd896');
+      label(ctx, local('조각을 빈칸에 끌어 놓으세요', 'Drag pieces into the gaps'), 257, 195, 9, '#b3d4d9');
+      label(ctx, local('수리 중에도 공격받을 수 있어요', 'Enemies can attack during repairs'), 257, 210, 8, '#ffd896');
       ctx.fillStyle = '#040f1c'; ctx.fillRect(board.x - 2, board.y - 2, board.width + 4, board.height + 4);
-      ctx.globalAlpha = .23;
+      ctx.globalAlpha = .23 * opacity;
       ctx.drawImage(image, board.x, board.y, board.width, board.height);
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = opacity;
       for (let i = 0; i < layout.count; i++) {
         if (layout.isPlaced(i)) continue;
         ctx.strokeStyle = '#7cb5c26b'; ctx.lineWidth = .65;
@@ -139,9 +142,9 @@ export function piecePuzzle(image: CanvasImageSource, size: number, title: strin
       }
       if (feedback && time - feedback.at < .4) {
         const path = piecePath(size, feedback.cell, forCell(feedback.cell), cell);
-        ctx.globalAlpha = 1 - (time - feedback.at) / .4;
+        ctx.globalAlpha = opacity * (1 - (time - feedback.at) / .4);
         ctx.strokeStyle = feedback.correct ? '#92ffbb' : '#ff8d81';
-        ctx.lineWidth = 2; ctx.stroke(path); ctx.globalAlpha = 1;
+        ctx.lineWidth = 2; ctx.stroke(path); ctx.globalAlpha = opacity;
       }
       if (drag) drawPiece(ctx, drag.piece, { x: drag.cursor.x - cell / 2, y: drag.cursor.y - cell / 2 }, cell, '#baf8ee');
       ctx.restore();

@@ -1,6 +1,7 @@
 import { balance, distance, explorerNames, onRay, pulseLightDuration, rayDistance, screen, tileSize } from './outpost.ts';
 import type { Box, EnemyKind, ExplorerKind, MapMode, Point } from './outpost.ts';
-import type { ExpeditionMap } from './expedition-maps.ts';
+import { requiredStationsRemaining } from './expedition-maps.ts';
+import type { ExpeditionMap, StageStation, TerrainPatch } from './expedition-maps.ts';
 import { knife, outOfAmmo, slots, weapons } from './gear.ts';
 import type { Bullet, Gun, Slot, SpentMetal, Weapon, WeaponSwap } from './gear.ts';
 import { distanceToLight, flashlightLevel, makeVisibility, paintLightFan, peripheralLight, surface, visibleSurface } from './visibility.ts';
@@ -18,9 +19,12 @@ import { spriteCellSize } from './shadow.ts';
 import type { ShadowLight, ShadowMode, SpriteShadows } from './shadow.ts';
 import { enemyGroundRatio, explorerGroundRatio, fixtureGroundRatio } from './shadow-art.ts';
 import { makePixelPostProcess } from './pixel-post.ts';
-import { bakeTileNormals, createTerrainRelief, drawTileDetail, terrainTextureScale } from './terrain-material.ts';
+import { bakeTileNormals, blendTileBoundaries, createTerrainRelief, drawTileDetail, terrainTextureScale } from './terrain-material.ts';
 import { projectToScreen } from './camera.ts';
 import type { IndirectLighting, LightingOptions } from './gi.ts';
+import type { PilotFrame } from './coop.ts';
+import { sceneText, statusNamesEn, supportNamesEn, weaponNamesEn } from './labels.ts';
+import type { GameLanguage } from './labels.ts';
 
 export type Phase = 'approach' | 'defense' | 'evacuate' | 'cleared' | 'defeated';
 export type ActorArt = Point & { kind: ExplorerKind | EnemyKind; aim: number; stride: number; pose?: number; hit: number; fallen?: number; poseTime?: number;
@@ -33,13 +37,18 @@ export type Warning = { from: Point; fill: number; color: string } & ({ to: Poin
 export type EnemyBolt = Point & { heading: number; color: string; lift: number };
 export type PropArt = Point & { kind: 'crate' | 'crystal'; bounds: Box; health: number; hit: number };
 type GroundGun = Point & { gun: Gun };
-export type StageInteraction = { kind: 'relay' | 'supply' | 'turret' | 'dummy' | 'resident'; point: Point } | { kind: 'weapon'; point: GroundGun };
+export type StageInteraction = { kind: 'relay' | 'supply' | 'turret' | 'dummy' | 'resident'; point: Point } |
+  { kind: 'weapon'; point: GroundGun } | { kind: 'station'; point: StageStation };
 export type ResidentArt = Point & { state: 'waiting' | 'sheltered' | 'ready' | 'following'; hiding: boolean; moving: boolean };
 export type Frame = {
+  language: GameLanguage;
   player: ActorArt & { kind: ExplorerKind }; actors: ActorArt[]; props: PropArt[]; blockers: Box[]; phase: Phase;
   ally?: ActorArt & { kind: ExplorerKind; hp: number };
+  allyKit?: PilotFrame;
   dummy?: Point & { hp: number; statuses: StatusEffect[] };
   resident?: ResidentArt;
+  completedStations: ReadonlySet<StageStation>;
+  scan?: { point: StageStation; progress: number };
   notice?: string;
   hp: number; hitTint: number; showHealth: boolean; roll?: { heading: number; frame: number }; walkFrame?: number;
   blockedStatus?: { kind: BlockingStatus; time: number }; reducedMotion: boolean;
@@ -49,33 +58,40 @@ export type Frame = {
   charge: number; gateTravel: number; time: number; actionTime: number;
   missionTime: number; missionKills: number;
   aim: Point; pointerInside: boolean; mapMode: MapMode; flashlightOn: boolean; traces: Trace[]; sparks: Spark[]; warnings: Warning[];
+  mapLayer?: { content: Exclude<MapMode, 'off'>; opacity: number };
   selection?: StageInteraction; bullets: Bullet[]; spentMetal: SpentMetal[];
   bolts: EnemyBolt[]; rings: (Point & { radius: number; life: number })[];
-  supplies: ReadonlySet<Point>; challenge?: InteractionChallenge; support: SupportGear; turretHold: number;
+  supplies: ReadonlySet<Point>; challenge?: InteractionChallenge;
+  support: Pick<SupportGear, 'selected' | 'stock' | 'turretAmmo' | 'turret' | 'drone' | 'flares' | 'chargeRatio'>; turretHold: number;
+  challengeLayer?: { content: InteractionChallenge; opacity: number };
   turretDeploy?: { point: Point; heading: number; progress: number; valid: boolean };
   medicalBeam?: { point: Point; enemy: boolean; self: boolean };
   muzzleLights: MuzzleLight[];
   lighting: LightingOptions;
   shadowMode: ShadowMode;
+  externalResult?: boolean;
 };
 
 type ActorAtlases = {
   crew: HTMLImageElement; locomotion: HTMLImageElement; verticalSolori: HTMLImageElement;
   verticalMonsters: HTMLImageElement; diagonalSolori: HTMLImageElement; diagonalMonsters: HTMLImageElement;
-  enemyDirections: HTMLImageElement; enemies: HTMLImageElement; fallen: HTMLImageElement;
+  enemyDirections: HTMLImageElement; enemies: HTMLImageElement; fallen: HTMLImageElement; swarm: HTMLImageElement;
   kommi: HTMLImageElement; soloriArmed: HTMLImageElement; kommiArmed: HTMLImageElement;
 };
 type OutpostAtlases = ActorAtlases & {
   outpost: HTMLImageElement; tiles: HTMLImageElement; mural?: HTMLImageElement; gear: HTMLImageElement; setpieces: HTMLImageElement;
   armory: HTMLImageElement; hands: HTMLImageElement; devices: HTMLImageElement; dummy: HTMLImageElement;
-  resident?: HTMLImageElement; observatory?: HTMLImageElement;
+  resident?: HTMLImageElement; fixtures?: HTMLImageElement;
+  debris?: Record<TerrainPatch['theme'] | 'shuttle' | 'scenery', HTMLImageElement>;
 };
 
 const { width, height } = screen;
 const FONT = '"Sketch Jua", "Malgun Gothic", sans-serif';
 const ICE = '#87e5f6', AMBER = '#ffd48b';
 const PAD = spriteCellSize;
-const sizes = { solori: 49, kommi: 52, mite: 43, boar: 61, scout: 43, sentinel: 53, spore: 43, grub: 51 } as const;
+const sizes = { solori: 49, kommi: 52, mite: 43, boar: 61, scout: 43, sentinel: 53, spore: 43, grub: 51,
+  starTick: 31, coralHopper: 33, rimeSkitter: 34 } as const;
+const swarmRows = { starTick: 0, coralHopper: 1, rimeSkitter: 2 } as const;
 const explorerRows = [0, 1, 2, 1, 0, 3, 4, 3] as const;
 const cuffPixels = {
   solori: [[[74, 94], [91, 91]], [[65, 94], [89, 92]], [[47, 93], [81, 92]], [[83, 82], [99, 79]], [[38, 86], [89, 86]]],
@@ -88,6 +104,27 @@ const enemyMuzzleTips = {
   sentinel: [[.34, .055], [.24, .12], [.12, .16], [.24, .12], [.34, .055], [.24, -.015], [-.10, -.02], [.24, -.015]],
 } as const;
 export const restartArea = { x: 179, y: 157, width: 122, height: 29 };
+const stageCopy = {
+  '1-1': { arrival: '착륙대', relay: '발전기', exit: '승강기', mission: '복구 임무', interaction: '회로 퍼즐 열기', gate: '발전기 전력 필요', retry: '다시 탐사' },
+  '1-2': { arrival: '지하 정류장', relay: '배전실', exit: '비상 승강기', mission: '구조 임무', interaction: '비상 전력 전환', gate: '비상 전력 필요', retry: '정류장부터 재시도' },
+  '1-3': { arrival: '지표 정류장', relay: '관제탑', exit: '구조 셔틀', mission: '항로 복구', interaction: '항로 주파수 교정', gate: '항로 전송을 완료하세요', retry: '관제소부터 재시도' },
+  '1-4': { arrival: '서쪽 도크', relay: '구조 중계기', exit: '구조 셔틀', mission: '잔해 고리 구조', interaction: '구조 신호 전송', gate: '구조 신호 전송 필요', retry: '구조항부터 재시도' },
+} as const;
+const stageCopyEn = {
+  '1-1': { arrival: 'Landing pad', relay: 'Generator', exit: 'Lift', mission: 'Power relay', interaction: 'Repair circuit', gate: 'Power required', retry: 'Retry stage' },
+  '1-2': { arrival: 'Underground station', relay: 'Power room', exit: 'Emergency lift', mission: 'Rescue mission', interaction: 'Switch power', gate: 'Reroute power first', retry: 'Retry stage' },
+  '1-3': { arrival: 'Surface station', relay: 'Control tower', exit: 'Rescue shuttle', mission: 'Restore flight path', interaction: 'Calibrate signal', gate: 'Transmit route first', retry: 'Retry stage' },
+  '1-4': { arrival: 'West dock', relay: 'Rescue relay', exit: 'Rescue shuttle', mission: 'Rescue station', interaction: 'Transmit signal', gate: 'Transmit signal first', retry: 'Retry stage' },
+} as const satisfies Record<ExpeditionMap['id'], Record<keyof typeof stageCopy['1-1'], string>>;
+const getStageCopy = (stage: ExpeditionMap, language: GameLanguage) => (language === 'en' ? stageCopyEn : stageCopy)[stage.id];
+const stationCells = { greenhouse: [0, 0], salvage: [0, 1], observation: [1, 0] } as const;
+const sectorNames = { greenhouse: '북쪽 온실', salvage: '남쪽 하역장', observation: '외곽 관측실' } as const;
+const sectorNamesEn = { greenhouse: 'North greenhouse', salvage: 'South salvage bay', observation: 'Outer observatory' } as const;
+const explorerNamesEn = { solori: 'Solori', kommi: 'Kommi' } as const;
+
+function stationCell(point: StageStation, powered: boolean): readonly [number, number] {
+  return point.kind === 'antenna' ? [0, Number(powered)] : stationCells[point.kind];
+}
 
 function sprite(ctx: CanvasRenderingContext2D, atlas: CanvasImageSource, row: number, frame: number, x: number, y: number, w: number, h = w) {
   let left = x - w / 2, top = y - h / 2;
@@ -222,13 +259,14 @@ function terrainPath({ terrainOutlines }: ExpeditionMap) {
   return path;
 }
 
-function buildTerrain(stage: ExpeditionMap, mural: HTMLImageElement | undefined, tiles: HTMLImageElement, contour: Path2D) {
+function buildTerrain(stage: ExpeditionMap, { tiles, mural, debris }: OutpostAtlases, contour: Path2D, software: boolean) {
   const { world, floor, cables, tileDetails, atlasColumns } = stage;
   const density = terrainTextureScale;
-  const land = surface(world.width * density, world.height * density);
+  const blend = stage.id === '1-4';
+  const land = surface(world.width * density, world.height * density, software || blend);
   land.scale(density, density);
   if (mural) land.drawImage(mural, 0, 0, world.width, world.height);
-  const detail = surface(world.width * density, world.height * density);
+  const detail = surface(world.width * density, world.height * density, software || blend);
   detail.scale(density, density);
   detail.clip(contour, 'evenodd');
   const normals = surface(detail.canvas.width, detail.canvas.height, true);
@@ -237,7 +275,7 @@ function buildTerrain(stage: ExpeditionMap, mural: HTMLImageElement | undefined,
   const heights = surface(detail.canvas.width, detail.canvas.height, true);
   heights.scale(density, density);
   heights.save(); heights.clip(contour, 'evenodd');
-  const tileNormals = bakeTileNormals(tiles, atlasColumns);
+  const tileNormals = bakeTileNormals(tiles, atlasColumns, blend ? [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13] : undefined);
   const tileSource = tiles.naturalWidth / atlasColumns;
   function drawTile(ctx: CanvasRenderingContext2D, source: CanvasImageSource, tile: ReturnType<typeof stage.material>, x: number, y: number) {
     ctx.save(); ctx.translate((x + .5) * tileSize, (y + .5) * tileSize); ctx.scale(tile.xSign, tile.ySign);
@@ -248,6 +286,7 @@ function buildTerrain(stage: ExpeditionMap, mural: HTMLImageElement | undefined,
   if ('outsideMaterial' in stage && stage.outsideMaterial) {
     const outsideMaterial = stage.outsideMaterial;
     floor.forEach((row, y) => row.forEach((_, x) => drawTile(land, tiles, outsideMaterial(x, y), x, y)));
+    if (blend) smoothBoundaries(land, false);
     land.fillStyle = '#06122458'; land.fillRect(0, 0, world.width, world.height);
   }
   floor.forEach((row, y) => row.forEach((open, x) => {
@@ -256,12 +295,35 @@ function buildTerrain(stage: ExpeditionMap, mural: HTMLImageElement | undefined,
     drawTile(detail, tiles, tile, x, y); drawTile(normals, tileNormals, tile, x, y);
   }));
   tileNormals.width = 0;
+  if (blend) smoothBoundaries(detail, true);
+  if (stage.id === '1-4' && debris) {
+    for (const patch of stage.terrainPatches) {
+      const raster = surface(patch.width * density, patch.height * density);
+      const { width: w, height: h } = raster.canvas;
+      raster.imageSmoothingEnabled = true;
+      raster.drawImage(debris[patch.theme], 0, 0, w, h);
+      raster.globalCompositeOperation = 'destination-in';
+      const feather = 23 * density;
+      for (const axis of ['x', 'y']) {
+        const edge = axis === 'x' ? w : h;
+        const gradient = raster.createLinearGradient(0, 0, axis === 'x' ? edge : 0, axis === 'y' ? edge : 0);
+        gradient.addColorStop(0, '#fff0'); gradient.addColorStop(feather / edge, '#fff');
+        gradient.addColorStop(1 - feather / edge, '#fff'); gradient.addColorStop(1, '#fff0');
+        raster.fillStyle = gradient; raster.fillRect(0, 0, w, h);
+      }
+      detail.drawImage(raster.canvas, patch.x, patch.y, patch.width, patch.height);
+      heights.save(); heights.globalAlpha = .62;
+      heights.drawImage(raster.canvas, patch.x, patch.y, patch.width, patch.height);
+      heights.restore();
+      raster.canvas.width = 0;
+    }
+  }
   detail.globalCompositeOperation = 'destination-out';
   detail.lineJoin = 'round';
   for (const [width, alpha] of [[42, .13], [30, .22], [20, .34], [10, .58]]) {
     detail.lineWidth = width; detail.strokeStyle = `rgba(0,0,0,${alpha})`; detail.stroke(contour);
   }
-  land.globalAlpha = stage.id === '1-2' ? .92 : .48;
+  land.globalAlpha = stage.id === '1-1' ? .48 : .92;
   land.drawImage(detail.canvas, 0, 0, world.width, world.height); land.globalAlpha = 1;
   detail.canvas.width = 0;
   land.lineJoin = 'round';
@@ -293,10 +355,16 @@ function buildTerrain(stage: ExpeditionMap, mural: HTMLImageElement | undefined,
       }
     }
   }
-  const paintRelief = createTerrainRelief(normals, heights, stage.material);
+  const paintRelief = createTerrainRelief(normals, heights, stage.material, blend ? floor : undefined);
   normals.canvas.width = 0;
   heights.canvas.width = 0;
   return { color: land.canvas, paintRelief };
+
+  function smoothBoundaries(target: CanvasRenderingContext2D, open: boolean) {
+    const pixels = target.getImageData(0, 0, target.canvas.width, target.canvas.height);
+    blendTileBoundaries(pixels, floor, open);
+    target.putImageData(pixels, 0, 0);
+  }
 }
 
 function actorPose(atlases: ActorAtlases, actor: ActorArt, time: number, animation?: { walk?: number; roll?: Frame['roll']; armed?: boolean }) {
@@ -312,6 +380,16 @@ function actorPose(atlases: ActorAtlases, actor: ActorArt, time: number, animati
   let atlas = atlases.crew, row = 0, frame = actor.pose ?? 0;
   let squash = 1, tint = actor.hit > 0 ? 1.6 : 1;
   const strideFrame = Math.floor((actor.poseTime ?? time) * 9) % 2;
+  if (kind === 'starTick' || kind === 'coralHopper' || kind === 'rimeSkitter') {
+    const grounded = actor.fallen !== undefined && actor.fallen >= balance.fallen.collapse * .42;
+    const directional = !grounded && (vertical || diagonal);
+    const beat = (actor.poseTime ?? time) * 34;
+    return { atlas: atlases.swarm, row: swarmRows[kind] + (directional ? 3 : 0),
+      frame: grounded ? 3 : directional ? (diagonal ? 2 : 0) + north : moving ? 1 + Math.floor(beat / Math.PI) % 2 : 0,
+      size, anchor: size * 47 / 128, lift: moving && actor.fallen === undefined ? Math.abs(Math.sin(beat)) * 1.8 : 0,
+      flip, squash: directional && moving && actor.fallen === undefined ? 1 - Math.abs(Math.sin(beat)) * .11 : 1,
+      angle: 0, tint, groundRatio: enemyGroundRatio[kind][grounded ? 'falling' : 'upright'] };
+  }
   const roll = animation?.roll;
   const walk = animation?.walk;
   if (animation?.armed && (kind === 'solori' || kind === 'kommi')) {
@@ -554,15 +632,18 @@ function drawPropHealth(ctx: CanvasRenderingContext2D, prop: PropArt, camera: Bo
   ctx.fillStyle = prop.kind === 'crate' ? '#eeb584' : '#acecfa'; ctx.fillRect(x - 10, y + 8, Math.round(20 * prop.health), 2);
 }
 
-function drawMap(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, wasSeen: (point: Point) => boolean, contour: Path2D, stage: ExpeditionMap) {
+function drawMap(ctx: CanvasRenderingContext2D, frame: Frame, layer: NonNullable<Frame['mapLayer']>, camera: Box,
+  wasSeen: (point: Point) => boolean, contour: Path2D, stage: ExpeditionMap) {
   const { floor, world, mapWallEdges, gate, gateCenter, landing, relay, lift } = stage;
-  const overlay = frame.mapMode === 'overlay';
+  const local = sceneText[frame.language];
+  const names = frame.language === 'en' ? explorerNamesEn : explorerNames;
+  const overlay = layer.content === 'overlay';
   ctx.save();
-  if (overlay) ctx.globalAlpha = .20;
-  else {
+  ctx.globalAlpha *= layer.opacity * (overlay ? .20 : 1);
+  if (!overlay) {
     ctx.fillStyle = '#020b1dad'; ctx.fillRect(0, 0, width, height);
     panel(ctx, 95, 23, 290, 225);
-    text(ctx, `${stage.title} · 지형도`, 109, 39, 13);
+    text(ctx, local(`${stage.title} · 지형도`, `${stage.titleEn} · Map`), 109, 39, 13);
   }
   const scale = overlay ? .205 : Math.min(260 / world.width, 177 / world.height);
   const anchor = projectToScreen(frame.player, camera);
@@ -598,11 +679,16 @@ function drawMap(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, wasSe
     }
     ctx.stroke();
   }
-  const markers: [Point, string, string][] = [[frame.player, explorerNames[frame.player.kind], '#ffb46b']];
-  if (frame.ally && frame.ally.hp > 0) markers.push([frame.ally, explorerNames[frame.ally.kind], '#9ef3c4']);
-  markers.push([landing, stage.id === '1-1' ? '착륙대' : '지하 정류장', ICE], [relay, stage.id === '1-1' ? '발전기' : '배전실', AMBER], [lift, '승강기', ICE]);
-  if (frame.resident) markers.push([frame.resident, '구조 대상', '#ffd3f3']);
-  for (const point of frame.supplies) markers.push([point, '보급품', '#9ef3c4']);
+  const markers: [Point, string, string][] = [[frame.player, names[frame.player.kind], '#ffb46b']];
+  if (frame.ally && frame.ally.hp > 0) markers.push([frame.ally, names[frame.ally.kind], '#9ef3c4']);
+  const copy = getStageCopy(stage, frame.language);
+  markers.push([landing, copy.arrival, ICE], [relay, copy.relay, AMBER], [lift, copy.exit, ICE]);
+  if ('stations' in stage) {
+    for (const point of stage.stations) markers.push([point, local(point.name, point.nameEn),
+      frame.completedStations.has(point) ? '#9ef3c4' : point.required ? AMBER : '#cfadff']);
+  }
+  if (frame.resident) markers.push([frame.resident, local('구조 대상', 'Resident'), '#ffd3f3']);
+  for (const point of frame.supplies) markers.push([point, local('보급품', 'Supplies'), '#9ef3c4']);
   const labels: Box[] = [];
   ctx.font = `8px ${FONT}`;
   for (const [point, label, color] of markers) {
@@ -622,8 +708,8 @@ function drawMap(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, wasSe
     }
   }
   if (!overlay) {
-    text(ctx, '실선 벽 · 빈 공간 미탐험', 109, 236, 9, '#eac395');
-    text(ctx, 'TAB · 오버레이', 371, 236, 9, '#89aebf', 'right');
+    text(ctx, local('실선 벽 · 빈 공간 미탐험', 'Solid lines are walls'), 109, 236, 9, '#eac395');
+    text(ctx, local('TAB · 오버레이', 'TAB · Overlay'), 371, 236, 9, '#89aebf', 'right');
   }
   ctx.restore();
 }
@@ -631,8 +717,10 @@ function drawMap(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, wasSe
 function drawHud(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, atlases: OutpostAtlases,
   wasSeen: (point: Point) => boolean, contour: Path2D, stage: ExpeditionMap) {
   const powered = frame.phase === 'evacuate' || frame.phase === 'cleared';
+  const local = sceneText[frame.language], english = frame.language === 'en';
   panel(ctx, 9, 9, 132, 23);
-  text(ctx, stage.id, 17, 20, 12, ICE); text(ctx, stage.title, 43, 20, 14);
+  text(ctx, stage.id, 17, 20, 12, ICE);
+  text(ctx, local(stage.title, stage.titleEn), 43, 20, english ? 9 : stage.id === '1-4' ? 12 : 14);
   const lamp = frame.flashlightOn ? '#a1eced' : '#7895a3';
   panel(ctx, 145, 9, 40, 23, frame.flashlightOn ? '#53868e' : '#31586a');
   text(ctx, 'F', 151, 20.5, 10, lamp);
@@ -645,20 +733,35 @@ function drawHud(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, atlas
   for (const status of frame.player.statuses ?? []) {
     const spec = statusSpecs[status.kind];
     panel(ctx, effectX, 37, 56, 16, spec.color);
-    text(ctx, `${spec.name} ${status.level} · ${Math.ceil(status.until - frame.time)}초`, effectX + 4, 45, 8, spec.color);
+    text(ctx, `${local(spec.name, statusNamesEn[status.kind])} ${status.level} · ${Math.ceil(status.until - frame.time)}${local('초', 's')}`, effectX + 4, 45, 8, spec.color);
     effectX += 59;
   }
 
-  panel(ctx, 312, 9, 159, frame.phase === 'defense' ? 47 : 38);
-  text(ctx, stage.id === '1-1' ? '복구 임무' : '구조 임무', 324, 19, 9, '#9ab9ca');
-  const goal = stage.id === '1-1' ? powered ? '지하 관측소행 승강기로 이동' : frame.phase === 'defense' ? '전력 복구 중 · 발전기 방어' : '중앙 발전기의 회로 복구'
-    : frame.resident?.state === 'following' ? frame.resident.hiding ? '주민이 기다리는 동안 길 확보' : '주민과 비상 승강기로 이동'
-      : frame.resident?.state === 'ready' ? '대피실로 돌아가 주민 데리기'
-        : frame.resident?.state === 'sheltered' ? '배전실에서 비상 전력 전환' : '대피실에서 구조 신호 확인';
-  text(ctx, goal, 324, 33, 12, powered ? '#92ecc9' : '#f4fbfb');
+  const sector = stage.id === '1-4' ? stage.terrainPatches.find(({ x, y, width, height }) =>
+    frame.player.x >= x && frame.player.x < x + width && frame.player.y >= y && frame.player.y < y + height) : undefined;
+  panel(ctx, 312, 9, 159, frame.phase === 'defense' || sector ? 47 : 38);
+  text(ctx, getStageCopy(stage, frame.language).mission, 324, 19, 9, '#9ab9ca');
+  const stationsLeft = 'stations' in stage ? requiredStationsRemaining(stage.stations, frame.completedStations) : 0;
+  const goal = powered && frame.allyKit && distance(frame.player, stage.lift) < 95 && distance(frame.allyKit.player, stage.lift) >= 65 ?
+    local('출구에서 동료 기다리기', 'Wait for your partner')
+    : stage.id === '1-1' ? powered ? local('지하 관측소행 승강기로 이동', 'Reach the observatory lift')
+      : frame.phase === 'defense' ? local('전력 복구 중 · 발전기 방어', 'Defend the generator') : local('중앙 발전기의 회로 복구', 'Repair the generator')
+    : stage.id === '1-3' ? powered ? local('발사대의 구조 셔틀로 이동', 'Reach the rescue shuttle')
+      : frame.phase === 'defense' ? local('항로 전송 중 · 관제탑 방어', 'Defend the control tower')
+      : stationsLeft === 0 ? local('관제탑에서 항로 주파수 교정', 'Calibrate the signal') : local('안테나 연결', 'Antennas') + ` ${2 - stationsLeft} / 2`
+    : stage.id === '1-4' ? powered ? local('동쪽 구조 셔틀로 이동', 'Reach the east shuttle')
+      : frame.phase === 'defense' ? local('신호 전송 중 · 중계기 방어', 'Defend the rescue relay')
+      : stationsLeft === 0 ? local('동쪽 중계기에서 신호 전송', 'Send the rescue signal') : local('온실·하역장 복구', 'Systems repaired') + ` ${2 - stationsLeft} / 2`
+    : frame.resident?.state === 'following' ? frame.resident.hiding ? local('주민이 기다리는 동안 길 확보', 'Clear the path') : local('주민과 비상 승강기로 이동', 'Escort the resident to the lift')
+      : frame.resident?.state === 'ready' ? local('대피실로 돌아가 주민 데리기', 'Return to the shelter')
+        : frame.resident?.state === 'sheltered' ? local('배전실에서 비상 전력 전환', 'Reroute emergency power') : local('대피실에서 구조 신호 확인', 'Find the shelter');
+  text(ctx, goal, 324, 33, english ? 10 : 12, powered ? '#92ecc9' : '#f4fbfb');
   if (frame.phase === 'defense') {
     ctx.fillStyle = '#263f51'; ctx.fillRect(324, 46, 135, 3);
     ctx.fillStyle = AMBER; ctx.fillRect(324, 46, Math.round(135 * frame.charge), 3);
+  } else if (sector) {
+    const name = local(sectorNames[sector.theme], sectorNamesEn[sector.theme]);
+    text(ctx, sector.theme === 'observation' ? name + local(' · 방어 시간 단축', ' · Shorter defense') : name, 324, 47, english ? 8 : 9, '#a5c9cc');
   }
 
   for (const [i, kind] of supportKinds.entries()) {
@@ -667,12 +770,12 @@ function drawHud(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, atlas
     const spec = supportSpecs[kind];
     panel(ctx, x, y, 68, 33, selected ? '#8ee4c9' : '#31586a');
     sprite(ctx, atlases.armory, 1, i, x + 14, y + 14, 19);
-    text(ctx, `${i + 1} ${spec.name}`, x + 26, y + 10, 8, selected ? '#c4f8e8' : '#e5f1f6');
+    text(ctx, `${i + 1} ${local(spec.name, supportNamesEn[kind])}`, x + 26, y + 10, 8, selected ? '#c4f8e8' : '#e5f1f6');
     if (kind === 'flare') text(ctx, `×${frame.support.stock}`, x + 26, y + 22, 8, '#a5c7d4');
     else {
       const deploying = kind === 'turret' ? frame.turretDeploy : undefined;
       const ratio = deploying?.progress ?? frame.support.chargeRatio(kind);
-      text(ctx, deploying ? `설치 ${Math.floor(ratio * 100)}%` : `${Math.ceil(ratio * 100)}%`, x + 26, y + 20, 8, '#a5c7d4');
+      text(ctx, deploying ? local('설치', 'Set') + ` ${Math.floor(ratio * 100)}%` : `${Math.ceil(ratio * 100)}%`, x + 26, y + 20, 8, '#a5c7d4');
       if (kind === 'turret' && !deploying) {
         const { ammo, spare } = frame.support.turretAmmo;
         text(ctx, `${ammo}·${spare}`, x + 62, y + 20, 7, '#a5c7d4', 'right');
@@ -688,15 +791,15 @@ function drawHud(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, atlas
     panel(ctx, x, y, 119, 33, active === slot ? stats.color : '#31586a');
     const [atlas, row, cell] = inventoryArt(atlases, gun.weapon);
     sprite(ctx, atlas, row, cell, x + 15, y + 14, 21);
-    text(ctx, index === 0 ? '좌' : '우', x + 15, y + 27, 7, '#a5bbc6', 'center');
-    text(ctx, stats.name, x + 29, y + 11, 10, stats.color);
-    text(ctx, `예비 ${gun.spare}`, x + 112, y + 11, 7, '#9ebccb', 'right');
+    text(ctx, index === 0 ? local('좌', 'L') : local('우', 'R'), x + 15, y + 27, 7, '#a5bbc6', 'center');
+    text(ctx, local(stats.name, weaponNamesEn[gun.weapon]), x + 29, y + 11, english ? 8 : 10, stats.color);
+    text(ctx, local('예비', 'Mag') + ` ${gun.spare}`, x + 112, y + 11, 7, '#9ebccb', 'right');
     if (frame.swapping?.to === slot) {
-      text(ctx, '전환 중', x + 29, y + 23, 8, '#cfe3ef');
+      text(ctx, local('전환 중', 'Swap'), x + 29, y + 23, 8, '#cfe3ef');
       ctx.fillStyle = stats.color; ctx.fillRect(x + 61, y + 23, 47 * frame.swapping.progress, 2);
     } else if (gun.reloadAt !== undefined) {
       const progress = (frame.actionTime - gun.reloadAt) / stats.reload;
-      text(ctx, '재장전', x + 29, y + 23, 8, '#cfe3ef');
+      text(ctx, local('재장전', 'Reload'), x + 29, y + 23, 8, '#cfe3ef');
       ctx.fillStyle = '#26495d'; ctx.fillRect(x + 59, y + 23, 49, 3);
       ctx.fillStyle = stats.color; ctx.fillRect(x + 59, y + 23, Math.round(49 * progress), 3);
     } else {
@@ -710,20 +813,21 @@ function drawHud(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, atlas
   if (frame.notice && frame.mapMode === 'off' && !frame.challenge && frame.phase !== 'cleared' && frame.phase !== 'defeated') {
     panel(ctx, 68, 194, 344, 23, '#6f898c'); text(ctx, frame.notice, 240, 206, 10, '#e8f9f6', 'center');
   }
-  if (frame.mapMode !== 'off') drawMap(ctx, frame, camera, wasSeen, contour, stage);
-  if (frame.phase !== 'cleared' && frame.phase !== 'defeated') return;
+  if (frame.mapLayer) drawMap(ctx, frame, frame.mapLayer, camera, wasSeen, contour, stage);
+  if (frame.externalResult || frame.phase !== 'cleared' && frame.phase !== 'defeated') return;
   ctx.fillStyle = '#01091cc9'; ctx.fillRect(0, 0, width, height);
   panel(ctx, 112, 65, 256, 134, frame.phase === 'cleared' ? '#95dfcc' : '#be766f');
-  text(ctx, `별길 탐사대  /  ${stage.id}`, 240, 85, 11, ICE, 'center');
-  text(ctx, frame.phase === 'cleared' ? '구조 성공 · 첫 항로 복구' : '탐사 종료', 240, 106, 22, '#ffffff', 'center');
-  text(ctx, `${Math.floor(frame.missionTime)}초  ·  퇴치 ${frame.missionKills}마리`, 240, 134, 12, '#b8d6e2', 'center');
+  text(ctx, local('별길 탐사대', 'Startrail Crew') + `  /  ${stage.id}`, 240, 85, 11, ICE, 'center');
+  text(ctx, frame.phase === 'cleared' ? local('구조 성공 · 첫 항로 복구', 'Expedition complete') : local('탐사 종료', 'Expedition ended'), 240, 106, 22, '#ffffff', 'center');
+  text(ctx, local(`${Math.floor(frame.missionTime)}초  ·  퇴치 ${frame.missionKills}마리`, `${Math.floor(frame.missionTime)}s  ·  ${frame.missionKills} defeated`), 240, 134, 12, '#b8d6e2', 'center');
   if (frame.phase === 'cleared') {
     ctx.strokeStyle = '#88f4d2'; ctx.lineWidth = 1.6;
     ctx.beginPath(); ctx.moveTo(204, 152); ctx.quadraticCurveTo(240, 133, 276, 152); ctx.stroke();
     for (const x of [204, 276]) { ctx.fillStyle = '#c2f8e1'; ctx.beginPath(); ctx.arc(x, 152, 3.5, 0, Math.PI * 2); ctx.fill(); }
   }
   const { x, y, width: w, height: h } = restartArea;
-  panel(ctx, x, y, w, h, '#7bd2dd'); text(ctx, frame.phase === 'defeated' && stage.id === '1-2' ? '정류장부터 재시도   ↵' : '다시 탐사   ↵', x + w / 2, y + h / 2, 12, ICE, 'center');
+  const action = frame.phase === 'defeated' ? getStageCopy(stage, frame.language).retry : local('다시 탐사', 'New expedition');
+  panel(ctx, x, y, w, h, '#7bd2dd'); text(ctx, `${action}   ↵`, x + w / 2, y + h / 2, 12, ICE, 'center');
 }
 
 function drawBallistics(ctx: CanvasRenderingContext2D, frame: Frame) {
@@ -947,27 +1051,45 @@ function drawNoAmmo(ctx: CanvasRenderingContext2D, point: Point, hasInteraction:
 }
 
 function drawOverlay(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, held: ReturnType<typeof gunPose> | undefined, stage: ExpeditionMap) {
+  const local = sceneText[frame.language];
   const { relay, gateCenter } = stage;
   const playerOnScreen = projectToScreen(frame.player, camera);
   if (!frame.challenge && frame.mapMode !== 'panel' && frame.phase !== 'cleared' && frame.phase !== 'defeated') {
     const selection = frame.selection;
     if (selection?.kind === 'relay') {
       const { x, y: anchorY } = projectToScreen(relay, camera);
-      const y = anchorY - 43;
-      panel(ctx, x - 52, y - 9, 104, 18, '#ad9c75'); text(ctx, stage.id === '1-1' ? 'E  회로 퍼즐 열기' : 'E  비상 전력 전환', x, y, 10, AMBER, 'center');
+      const y = anchorY - (stage.id === '1-3' ? 70 : stage.id === '1-4' ? 64 : 43);
+      panel(ctx, x - 56, y - 9, 112, 18, '#ad9c75'); text(ctx, `E  ${getStageCopy(stage, frame.language).interaction}`, x, y, 10, AMBER, 'center');
+    }
+    if (selection?.kind === 'station') {
+      const { x, y } = projectToScreen(selection.point, camera);
+      panel(ctx, x - 49, y - 62, 98, 18, '#ad9c75');
+      const verb = selection.point.kind === 'antenna' ? '연결' : selection.point.kind === 'observation' ? '가동' : '복구';
+      text(ctx, local(`E  ${selection.point.name} ${verb}`, `E  ${selection.point.nameEn}`), x, y - 53, frame.language === 'en' ? 9 : 10, selection.point.required ? AMBER : '#d8beff', 'center');
+    }
+    if (frame.scan && distance(frame.player, frame.scan.point) < 125) {
+      const { x, y } = projectToScreen(frame.scan.point, camera);
+      panel(ctx, x - 44, y - 63, 88, 22, '#b2a1d2');
+      text(ctx, local('표류 경로 스캔', 'Surveying debris'), x, y - 55, 9, '#d8beff', 'center');
+      ctx.fillStyle = '#253248'; ctx.fillRect(x - 34, y - 48, 68, 2.5);
+      ctx.fillStyle = '#c5abff'; ctx.fillRect(x - 34, y - 48, 68 * frame.scan.progress, 2.5);
     }
     if (selection?.kind === 'weapon') {
       const { x, y: anchorY } = projectToScreen(selection.point, camera);
       let y = anchorY - 22;
       if (frame.showHealth && Math.abs(y - playerOnScreen.y - 13) < 13) y = playerOnScreen.y + 35;
-      panel(ctx, x - 65, y - 9, 130, 18, '#ad9c75'); text(ctx, `E  교체 · ${weapons[selection.point.gun.weapon].name}`, x, y, 10, AMBER, 'center');
+      const gun = selection.point.gun.weapon;
+      panel(ctx, x - 65, y - 9, 130, 18, '#ad9c75');
+      text(ctx, local(`E  교체 · ${weapons[gun].name}`, `E  Take ${weaponNamesEn[gun]}`), x, y, 10, AMBER, 'center');
     }
     if (selection?.kind === 'supply' || selection?.kind === 'turret' || selection?.kind === 'dummy' || selection?.kind === 'resident') {
       const { x, y: anchorY } = projectToScreen(selection.point, camera);
       const y = anchorY - 40;
       panel(ctx, x - 54, y - 9, 108, 18, '#75bfaa');
-      const label = selection.kind === 'turret' ? 'E 길게 · 포탑 회수' : selection.kind === 'dummy' ? 'E · 치료 대상 초기화'
-        : selection.kind === 'resident' ? frame.resident?.state === 'ready' ? 'E · 함께 이동' : 'E · 주민과 대화' : 'E  체력·장비 보급';
+      const label = selection.kind === 'turret' ? local('E 길게 · 포탑 회수', 'Hold E · Recall turret')
+        : selection.kind === 'dummy' ? local('E · 치료 대상 초기화', 'E · Reset target')
+        : selection.kind === 'resident' ? frame.resident?.state === 'ready' ? local('E · 함께 이동', 'E · Escort') : local('E · 주민과 대화', 'E · Talk')
+          : local('E  체력·장비 보급', 'E  Resupply');
       text(ctx, label, x, y, 10, '#adf5d1', 'center');
       if (selection.kind === 'turret' && frame.turretHold) {
         ctx.fillStyle = '#9eeac9'; ctx.fillRect(x - 49, y + 6, 98 * frame.turretHold, 2);
@@ -976,7 +1098,7 @@ function drawOverlay(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, h
     if (frame.gateTravel === 0 && distance(frame.player, gateCenter) < 72) {
       const { x, y: anchorY } = projectToScreen(gateCenter, camera);
       const y = anchorY - 24;
-      panel(ctx, x - 55, y - 9, 110, 18, '#ad9c75'); text(ctx, stage.id === '1-1' ? '발전기 전력 필요' : '비상 전력 필요', x, y, 10, AMBER, 'center');
+      panel(ctx, x - 55, y - 9, 110, 18, '#ad9c75'); text(ctx, getStageCopy(stage, frame.language).gate, x, y, 10, AMBER, 'center');
     }
   }
   if (!frame.challenge && frame.mapMode !== 'panel' && frame.phase !== 'cleared' && frame.phase !== 'defeated') {
@@ -1014,10 +1136,11 @@ function drawDanger(ctx: CanvasRenderingContext2D, frame: Frame) {
 }
 
 export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: CanvasRenderingContext2D, atlases: OutpostAtlases, shadows: SpriteShadows, gi: IndirectLighting, stage: ExpeditionMap) {
-  const { outpost, mural, tiles, setpieces } = atlases;
+  const { outpost, setpieces, debris } = atlases;
   const { world, gate, gateCenter, landing, relay, relayAccess, relayBody, lift, landmarks } = stage;
   const contour = terrainPath(stage);
-  const { color: terrain, paintRelief } = buildTerrain(stage, mural, tiles, contour);
+  const software = !shadows.accelerated;
+  const { color: terrain, paintRelief } = buildTerrain(stage, atlases, contour, software);
   const terrainScale = terrain.width / world.width;
   const floorFeatures: Array<Point & {
     source: HTMLImageElement; cell: readonly [number, number]; size: number; flat: boolean; groundRatio?: number;
@@ -1030,11 +1153,21 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
     { x: landing.x, y: landing.y - 4, source: outpost, cell: [1, 3] as const, size: 107, flat: true },
     { x: lift.x, y: lift.y - 3, source: outpost, cell: [1, 1] as const, size: 81, flat: true },
   ];
-  const relaySprite = { x: relay.x, y: relay.y - 26 };
-  const liftSprite = { x: lift.x + 5, y: lift.y - 44 };
-  const entryShaft = stage.id === '1-2' ? { x: landing.x, y: landing.y - 54 } : undefined;
+  const aurora = stage.id === '1-3';
+  const shuttleExit = aurora || stage.id === '1-4';
+  const relaySize = aurora ? 101 : debris ? 86 : 77;
+  const relayCell = [shuttleExit ? 1 : 0, debris ? 1 : 0] as const;
+  const relaySprite = { x: relay.x, y: relay.y - (aurora ? 39 : debris ? 33 : 26) };
+  const liftSprite = { x: lift.x + (shuttleExit ? 0 : 5), y: lift.y - (shuttleExit ? 42 : 44) };
+  const entryShaft = stage.id === '1-1' ? undefined : { x: landing.x, y: landing.y - 54 };
   const shelter = 'shelter' in stage ? { x: stage.shelter.x, y: stage.shelter.y - 37 } : undefined;
-  const panelAtlas = atlases.observatory ?? setpieces;
+  const panelAtlas = atlases.fixtures ?? setpieces;
+  const liftAtlas = debris?.shuttle ?? (aurora ? panelAtlas : setpieces);
+  const liftSize = shuttleExit ? 109 : 88;
+  const stationSprites = 'stations' in stage ? stage.stations.map(point => ({
+    x: point.x, y: point.y - (debris ? 29 : 25), point, size: debris ? 75 : 65,
+  })) : [];
+  const scenery = stage.id === '1-4' ? stage.scenery : [];
   const emergencyLights: Point[] = [];
   if ('emergencyRoute' in stage) {
     const route = stage.emergencyRoute;
@@ -1060,14 +1193,15 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
       sprite(ctx, source, ...cell, x, y, size);
     }
   }
-  const sight = makeVisibility((ctx, camera) => { floorArt(ctx, camera); ground(ctx, camera); }, paintRelief, world);
+  const sight = makeVisibility((ctx, camera) => { floorArt(ctx, camera); ground(ctx, camera); }, paintRelief, world, software);
   const outline = makeOutliner();
   const fixtures = [landing, ...landmarks, relayAccess, lift, ...('shelter' in stage ? [stage.shelter] : [])];
-  const post = makePixelPostProcess(output);
+  const post = makePixelPostProcess(output, software);
 
   const paint = (frame: Frame, camera: Box, pixelStep: number) => {
     const actualWidth = output.canvas.width, actualHeight = output.canvas.height;
-    const rasterScaleX = actualWidth / camera.width, rasterScaleY = actualHeight / camera.height;
+    const rasterStep = software ? pixelStep : 1;
+    const rasterScaleX = actualWidth / (rasterStep * camera.width), rasterScaleY = actualHeight / (rasterStep * camera.height);
     const ctx = post.target(pixelStep);
     ctx.resetTransform();
     ctx.fillStyle = '#000'; ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
@@ -1155,7 +1289,11 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
     const ally = frame.ally && visible(frame.ally) ? frame.ally : undefined;
     const resident = frame.resident && visible(frame.resident) ? frame.resident : undefined;
     const dummy = frame.dummy && visible(frame.dummy) ? frame.dummy : undefined;
-    const allyPose = ally && actorPose(atlases, ally, frame.time);
+    const allyFrame = frame.allyKit && { ...frame, ...frame.allyKit };
+    const allyPose = ally && actorPose(atlases, ally, frame.time, allyFrame && {
+      walk: allyFrame.walkFrame, roll: allyFrame.roll, armed: !allyFrame.roll,
+    });
+    const allyHeld = allyFrame && gunPose(atlases, allyFrame);
     const held = !frame.roll && !frame.challenge && !frame.player.statuses?.some(effect => effect.kind === 'stun') ?
       gunPose(atlases, frame) : undefined;
     const playerPose = actorPose(atlases, frame.player, frame.time, { walk: frame.walkFrame, roll: frame.roll, armed: !!held });
@@ -1163,6 +1301,10 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
     const liftVisible = visible(lift);
     const entryVisible = entryShaft && visible(entryShaft);
     const shelterVisible = shelter && visible(shelter);
+    const visibleStations = stationSprites.filter(({ point }) => visible(point, point.bounds));
+    const visibleScenery = scenery.filter(item => item.x >= camera.x - item.size && item.x <= camera.x + camera.width + item.size &&
+      item.y >= camera.y - item.size && item.y <= camera.y + camera.height + item.size && visible(item, item.bounds));
+    const exitCell = shuttleExit ? [1, 1] as const : [0, powered ? 2 : 1] as const;
     const lights: ShadowLight[] = [...fixtures.map(origin => ({
       origin, range: origin === landing ? 98 : origin === relayAccess || origin === lift ? 83 : 59,
       elevation: origin === landing ? 84 : 62,
@@ -1175,7 +1317,14 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
       origin: flare.base, range: supportSpecs.flare.radius, amount: flare.airborne ? .73 : .83, elevation: 15 + flare.lift,
       color: '255,241,158', reveals: true,
     })),
-    ...(powered ? emergencyLights.map(origin => ({ origin, amount: .22, range: 45, elevation: 7, color: '255,169,74', stationary: true })) : []),
+    ...(powered ? emergencyLights.map(origin => ({ origin, amount: .22, range: 45, elevation: 7,
+      color: shuttleExit ? '121,246,217' : '255,169,74', stationary: true })) : []),
+    ...stationSprites.map(({ point }) => ({
+      origin: point, range: 65, amount: frame.completedStations.has(point) ? .47 : .18, elevation: 47,
+      color: frame.completedStations.has(point) ? '125,232,194' :
+        point.kind === 'observation' ? '183,142,250' : point.kind === 'greenhouse' ? '85,203,173' : '246,176,97',
+      blocker: point.bounds, stationary: true,
+    })),
     ...(turret && frame.time >= turret.readyAt ? [{ origin: turret, ...balance.turretBeam,
       color: '190,226,249', heading: turret.heading }] : []),
     ...(drone && frame.time >= drone.readyAt ? [{ origin: drone, range: 49, amount: .38,
@@ -1201,11 +1350,20 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
       shadows.rectangle({ x: gateCenter.x, y: gate.y + panelLength / 2 }, gate.width + 4, panelLength, gateShadow);
       shadows.rectangle({ x: gateCenter.x, y: gate.y + gate.height - panelLength / 2 }, gate.width + 4, panelLength, gateShadow);
     }
-    if (relayVisible) shadows.sprite(panelAtlas, relaySprite, 77, [0, 0], { blocker: relayBody, groundRatio: fixtureGroundRatio.relay });
-    if (liftVisible) shadows.sprite(setpieces, liftSprite, 88, [0, powered ? 2 : 1],
-      { opacity: .6, groundRatio: powered ? fixtureGroundRatio.liftOpen : fixtureGroundRatio.liftClosed });
+    if (relayVisible) shadows.sprite(panelAtlas, relaySprite, relaySize, relayCell,
+      { blocker: relayBody, groundRatio: shuttleExit ? .22 : fixtureGroundRatio.relay });
+    if (liftVisible) shadows.sprite(liftAtlas, liftSprite, liftSize, exitCell,
+      { opacity: .6, groundRatio: shuttleExit ? .3 : powered ? fixtureGroundRatio.liftOpen : fixtureGroundRatio.liftClosed });
     if (entryVisible) shadows.sprite(setpieces, entryShaft, 88, [0, 2], { opacity: .56, groundRatio: fixtureGroundRatio.liftOpen });
-    if (shelterVisible && atlases.observatory) shadows.sprite(atlases.observatory, shelter, 72, [0, 1], { groundRatio: .27 });
+    if (shelterVisible) shadows.sprite(panelAtlas, shelter, 72, [0, 1], { groundRatio: .27 });
+    for (const station of visibleStations) {
+      shadows.sprite(panelAtlas, station, station.size, stationCell(station.point, frame.completedStations.has(station.point)),
+        { blocker: station.point.bounds, groundRatio: .24 });
+    }
+    if (debris) for (const item of visibleScenery) {
+      shadows.sprite(debris.scenery, { x: item.x, y: item.y - item.size * .39 }, item.size,
+        [Math.floor(item.frame / 3), item.frame % 3], { blocker: item.bounds, groundRatio: .28 });
+    }
     if (resident && atlases.resident) shadows.sprite(atlases.resident, { x: resident.x, y: resident.y - 12 }, 43, [0, 0], { groundRatio: .19 });
     for (const cache of visibleSupplies) shadows.sprite(setpieces, cache, 44, [1, 0], { groundRatio: fixtureGroundRatio.supplies });
     drawActorShadow(shadows, frame.player, playerPose);
@@ -1233,7 +1391,7 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
         { angle: piece.angle, elevation: piece.z, opacity: Math.min(.5, 2.4 - piece.age) });
     }
     drawSupportShadows(shadows, frame, atlases, visible);
-    shadows.paint(ctx, camera, castingLights, frame.blockers, frame.shadowMode);
+    shadows.paint(ctx, camera, castingLights, frame.blockers, frame.shadowMode, pixelStep);
     floorArt(ctx, camera);
 
     ctx.save(); ctx.translate(-camera.x, -camera.y);
@@ -1252,6 +1410,11 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
     if (powered) {
       ctx.strokeStyle = '#98ffda'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(lift.x, lift.y, 24 + Math.sin(frame.time * 4) * 2, 0, Math.PI * 2); ctx.stroke();
     }
+    if (debris && frame.phase === 'defense' && distance(frame.player, relayAccess) < 250) {
+      ctx.strokeStyle = distance(frame.player, relayAccess) <= balance.relay.defenseRadius ? '#ffbc647d' : '#ff8955ba';
+      ctx.lineWidth = 1.5; ctx.setLineDash([6, 5]); ctx.beginPath();
+      ctx.arc(relayAccess.x, relayAccess.y, balance.relay.defenseRadius, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+    }
     for (const warning of frame.warnings) {
       if (!visible(warning.from)) continue;
       if ('radius' in warning) {
@@ -1267,7 +1430,7 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
       }
     }
     ctx.restore();
-    const captureIncident = gi.capture(ctx.canvas, camera, frame.blockers, frame.lighting.strength > 0 ? frame.lighting.mode : 'direct',
+    const captureIncident = gi.capture(terrain, camera, terrainScale, frame.blockers, frame.lighting.strength > 0 ? frame.lighting.mode : 'direct',
       [...flashes.map(flash => flash.source ?? flash.from), ...frame.support.flares], frame.flashlightOn);
     const incidentLight = sight.lightScene(ctx, frame.player, frame.player.aim, camera, frame.blockers, lights, flashes,
       frame.flashlightOn, lamp, captureIncident, directStrength);
@@ -1299,7 +1462,7 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
       ctx.globalAlpha = ring.life / .4; ctx.strokeStyle = '#b9eeff'; ctx.lineWidth = 4; ctx.stroke();
     }
     ctx.restore();
-    const indirectMask = sight.coverUnseen(ctx, frame.player, camera, frame.blockers, lights, pulses, pixelStep, !!indirect,
+    const indirectMask = sight.coverUnseen(ctx, frame.player, camera, frame.blockers, lights, pulses, output.canvas, pixelStep, !!indirect,
       frame.flashlightOn ? { origin: lamp, heading: frame.player.aim } : undefined);
 
     // Test visibility at each foot or footprint. A raised sprite cannot be cut by its ground shadow.
@@ -1307,15 +1470,25 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
     drawPulseTraces(ctx, frame.traces, held);
     if (powered) for (const light of emergencyLights) {
       if (!visible(light)) continue;
-      ctx.fillStyle = '#ffc17b'; ctx.fillRect(light.x - 4, light.y - 1, 8, 2);
+      ctx.fillStyle = shuttleExit ? '#a2f7d9' : '#ffc17b'; ctx.fillRect(light.x - 4, light.y - 1, 8, 2);
     }
     for (const { cache, x, y } of visibleSupplies) {
       if (frame.selection?.kind === 'supply' && frame.selection.point === cache) outline(ctx, setpieces, 1, 0, x, y, 44);
       else sprite(ctx, setpieces, 1, 0, x, y, 44);
     }
-    if (liftVisible) sprite(ctx, setpieces, 0, powered ? 2 : 1, liftSprite.x, liftSprite.y, 88);
+    if (liftVisible) sprite(ctx, liftAtlas, exitCell[0], exitCell[1], liftSprite.x, liftSprite.y, liftSize);
     if (entryVisible) sprite(ctx, setpieces, 0, 2, entryShaft.x, entryShaft.y, 88);
-    if (shelterVisible && atlases.observatory) sprite(ctx, atlases.observatory, 0, 1, shelter.x, shelter.y, 72);
+    if (shelterVisible) sprite(ctx, panelAtlas, 0, 1, shelter.x, shelter.y, 72);
+    for (const station of visibleStations) {
+      const { point, x, y, size } = station;
+      const complete = frame.completedStations.has(point);
+      const [row, cell] = stationCell(point, complete);
+      if (frame.selection?.kind === 'station' && frame.selection.point === point) outline(ctx, panelAtlas, row, cell, x, y, size);
+      else sprite(ctx, panelAtlas, row, cell, x, y, size);
+      if (debris && complete) {
+        ctx.fillStyle = '#a8fbe4'; ctx.beginPath(); ctx.arc(x, y - size * .4, 2, 0, Math.PI * 2); ctx.fill();
+      }
+    }
     for (const { pickup, center: { x, y }, art: [atlas, row, cell] } of visiblePickups) {
       ctx.filter = `brightness(${sideLight(pickup)})`;
       if (frame.selection?.kind === 'weapon' && frame.selection.point === pickup) outline(ctx, atlas, row, cell, x, y, 32);
@@ -1324,11 +1497,11 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
     }
     if (relayVisible) {
       ctx.filter = `brightness(${(.87 + lit(relay, relayBody) * .19 * directStrength) * Math.max(.68, sideLight(relay, relayBody))})`;
-      if (frame.selection?.kind === 'relay') outline(ctx, panelAtlas, 0, 0, relaySprite.x, relaySprite.y, 77);
-      else sprite(ctx, panelAtlas, 0, 0, relaySprite.x, relaySprite.y, 77);
+      if (frame.selection?.kind === 'relay') outline(ctx, panelAtlas, ...relayCell, relaySprite.x, relaySprite.y, relaySize);
+      else sprite(ctx, panelAtlas, ...relayCell, relaySprite.x, relaySprite.y, relaySize);
       ctx.filter = 'none';
       ctx.fillStyle = powered ? '#b8ffe8' : frame.phase === 'defense' ? AMBER : '#709cb0';
-      ctx.fillRect(Math.round(relay.x - 8), Math.round(relay.y - 34), Math.round(6 + frame.charge * 10), 3);
+      ctx.fillRect(Math.round(relay.x - 8), Math.round(relay.y - (aurora ? 29 : 34)), Math.round(6 + frame.charge * 10), 3);
     }
     if (dummy) {
       const { x, y } = dummy;
@@ -1344,16 +1517,24 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
         ctx.fillStyle = '#f6c9eb'; ctx.font = `12px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText('…', resident.x, y - 22);
       }
     }
-    const objects = [...visibleActors.map(data => ({ y: data.actor.y, ...data })), ...visibleProps.map(prop => ({ y: prop.y, prop }))];
+    const objects = [...visibleActors.map(data => ({ y: data.actor.y, ...data })), ...visibleProps.map(prop => ({ y: prop.y, prop })),
+      ...visibleScenery.map(item => ({ y: item.y, item }))];
     if (ally && allyPose) objects.push({ actor: ally, pose: allyPose, alpha: ally.hp > 0 ? 1 : .36, y: ally.y });
     objects.sort((a, b) => a.y - b.y);
     for (const object of objects) {
       ctx.save();
       if ('actor' in object) {
         ctx.globalAlpha = object.alpha;
+        const teammate = object.actor === ally && allyFrame;
+        const behind = teammate && Math.sin(teammate.player.aim) < -.55;
+        if (teammate && allyHeld && behind) drawArmedPlayer(ctx, teammate, object.pose, allyHeld, atlases.hands);
         drawActor(ctx, object.actor, object.pose, sideLight(object.actor));
+        if (teammate && allyHeld && !behind) drawArmedPlayer(ctx, teammate, object.pose, allyHeld, atlases.hands);
         drawStatuses(ctx, object.actor, frame.time, object.actor.statuses ?? [], object.actor.medicSlow);
-      } else {
+      } else if ('item' in object && debris) {
+        const { item } = object;
+        sprite(ctx, debris.scenery, Math.floor(item.frame / 3), item.frame % 3, item.x, item.y - item.size * .39, item.size);
+      } else if ('prop' in object) {
         const { prop } = object;
         drawProp(ctx, outpost, prop, (.62 + lit(prop, prop.bounds) * .68 * directStrength) * sideLight(prop, prop.bounds));
       }
@@ -1384,10 +1565,13 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
     if (dummy) drawHealth(hud, projectToScreen(dummy, camera), dummy.hp);
     drawOverlay(hud, frame, camera, held, stage);
     drawHud(hud, frame, camera, atlases, sight.wasSeen, contour, stage);
-    if (frame.challenge) {
-      frame.challenge.draw(hud, frame.time);
-      text(hud, '체력', 334, 50, 8, '#acd0d5');
+    if (frame.challengeLayer && frame.phase !== 'cleared' && frame.phase !== 'defeated') {
+      hud.save();
+      hud.globalAlpha *= frame.challengeLayer.opacity;
+      frame.challengeLayer.content.draw(hud, frame.time, frame.language);
+      text(hud, sceneText[frame.language]('체력', 'HP'), 334, 50, 8, '#acd0d5');
       drawHealth(hud, { x: 376, y: 37 }, frame.hp);
+      hud.restore();
     }
     if (frame.pointerInside) {
       const ui = frame.challenge || frame.mapMode === 'panel' || frame.phase === 'cleared' || frame.phase === 'defeated' || isHudPointer(frame.aim);

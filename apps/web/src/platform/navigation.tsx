@@ -5,7 +5,6 @@ import { useTranslation } from 'react-i18next';
 import { profileIdPattern } from '../../../../packages/protocol/profile.ts';
 import { isExplorerId } from '../../../../packages/protocol/explorers.ts';
 import type { ExplorerId } from '../../../../packages/protocol/explorers.ts';
-import { isRoomGame } from '../../../../packages/protocol/rooms.ts';
 import type { RoomActivity } from '../../../../packages/protocol/rooms.ts';
 import { isCatalogGameId } from '../../../../packages/protocol/games.ts';
 import type { CatalogGameId, GameId } from '../../../../packages/protocol/games.ts';
@@ -41,7 +40,7 @@ export function readRoute(url: URL) {
   if (section === 'games' && !id) return { page: 'games' } as const;
   if (section === 'games' && isCatalogGameId(id) && !extra) {
     if (!step) return { page: 'detail', id } as const;
-    if ((step === 'setup' || step === 'play') && isRoomGame(id)) return { page: step, id, online } as const;
+    if (step === 'setup' || step === 'play') return { page: step, id, online } as const;
   }
   return { page: 'missing' } as const;
 }

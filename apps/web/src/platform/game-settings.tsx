@@ -118,6 +118,20 @@ export function GameRulesEditor({ game, settings, change, online, onValidity }: 
   online: boolean; onValidity: (valid: boolean) => void;
 }) {
   const { t } = useTranslation();
+  if (game === 'startrail') return <SettingsSection title={t('setupBoardRules')}>
+    <SettingsSelect label={t(online ? 'startrailHostExplorer' : 'startrailExplorer')} value={settings.startrail.explorer}
+      change={explorer => {
+        if (explorer === 'solori' || explorer === 'kommi') change({ ...settings, startrail: { ...settings.startrail, explorer } });
+      }}>
+      <option value="solori">{t('startrail_solori')}</option><option value="kommi">{t('startrail_kommi')}</option>
+    </SettingsSelect>
+    {online ? <p className="setup-help">{t('startrailCoopHelp')}</p> : <label className="setup-row">
+      <span>{t('startrailCompanion')}</span>
+      <input type="checkbox" checked={settings.startrail.companion} onChange={event =>
+        change({ ...settings, startrail: { ...settings.startrail, companion: event.currentTarget.checked } })} />
+    </label>}
+    <p className="setup-help">{t('startrailCardSubtitle')}</p>
+  </SettingsSection>;
   if (game === 'burger') return <SettingsSection title={t('setupBoardRules')}>
     {online && <SettingsSelect label={t('sichuanOnlineMode')} value={settings.burgerMode} change={value => {
       if (value === 'race' || value === 'coop' || value === 'teams') change({ ...settings, burgerMode: value });
@@ -228,7 +242,9 @@ export function GameRulesEditor({ game, settings, change, online, onValidity }: 
 export function GameRulesSummary({ game, settings }: { game: GameId; settings: MatchSettings }) {
   const { t } = useTranslation();
   const entries: [string, string][] = [];
-  if (game === 'burger') {
+  if (game === 'startrail') {
+    entries.push([t('gameMode'), t('coop')], [t('startrailHostExplorer'), t('startrail_' + settings.startrail.explorer)]);
+  } else if (game === 'burger') {
     entries.push([t('sichuanOnlineMode'), t(settings.burgerMode === 'teams' ? 'burgerTeams' : settings.burgerMode === 'coop' ? 'coop' : 'sichuanMode_race')]);
     entries.push([t('matchTimeLimit'), settings.burger === 'endless' ? t('burgerEndless') : formatPlayTime(settings.burger * 60)]);
     entries.push([t('burgerDifficulty'), t('burgerDifficulty_' + settings.burgerDifficulty)]);

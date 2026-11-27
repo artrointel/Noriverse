@@ -54,6 +54,7 @@ function losingProgress(match: Match, role: Role, liarPoints: number): number {
     case 'sichuan': return match.puzzle ? puzzleProgress(match.puzzle, role) / 100 : 0;
     case 'sketch': return match.sketch ? (match.sketch.scores[match.sketch.players.indexOf(role)] ?? 0) / Math.max(1, ...match.sketch.scores) : 0;
     case 'liar': return liarPoints / 40;
+    case 'startrail': return match.startrail ? (Number(match.startrail.stage.slice(-1)) - 1) / 4 : 0;
     case 'burger': return (match.burger?.players.includes(role) ? burgerCounter(match.burger, role).money : 0)
       / Math.max(1, ...Object.values(match.burger?.counters ?? {}).map(counter => counter.money));
     case 'mole': {

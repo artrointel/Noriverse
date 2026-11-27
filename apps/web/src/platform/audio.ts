@@ -3,6 +3,8 @@ import type { ArrangementTrack } from './music-arrangements.ts';
 import type { ProfileGame } from '../../../../packages/protocol/profile.ts';
 import type { Emoji } from '../../../../packages/protocol/reactions.ts';
 import { playReactionCue } from './reaction-sounds.ts';
+import { startrailTracks } from '../games/startrail/music.ts';
+import type { StartrailTrack } from '../games/startrail/music.ts';
 
 type Effect = 'click' | 'navigate' | 'place' | 'doubleThree' | 'flick' | 'impact' | 'drop' | 'win' | 'loss' | 'turn' | 'tick' | 'finish' | 'combo' | 'distantCombo' | 'paper' | 'countdown' | 'go' | 'badge';
 type MoleEffect = 'bop' | 'armor' | 'trap' | 'bonus' | 'fever' | 'fog' | 'giant';
@@ -22,7 +24,7 @@ const scores = {
 } as const;
 const lobbyTracks = ['orbit', 'skylight', 'lantern', 'paperComet', ...Object.keys(arrangements) as ArrangementTrack[]] as const;
 type LobbyTrack = typeof lobbyTracks[number];
-export type MusicTrack = keyof typeof scores | ArrangementTrack;
+export type MusicTrack = keyof typeof scores | ArrangementTrack | StartrailTrack;
 type MusicPlayback = {
   track: MusicTrack;
   output: GainNode;
@@ -30,6 +32,7 @@ type MusicPlayback = {
   playingSince?: number;
   nextBeat: number;
   beat: number;
+  recording?: { media: HTMLAudioElement; source: MediaElementAudioSourceNode };
 };
 const trackTimeLimit = 10 * 60;
 const musicFadeSeconds = .85;
@@ -51,6 +54,7 @@ const gameTracks: Record<ProfileGame, readonly MusicTrack[]> = {
   slime: ['orbit', 'skyRelay', 'prismDrive', 'paperComet', 'glassDistrict', 'moonbaseSignal', 'saturnWind'],
   mole: ['starBop', 'lemonSprint', 'melonSurf', 'highlandParade', 'starlightTroupe', 'harborSocial'],
   burger: ['lemonSprint', 'melonSurf', 'highlandParade', 'cornerBooth', 'harborSocial', 'starlightTroupe'],
+  startrail: Object.keys(startrailTracks) as StartrailTrack[],
 };
 
 function randomTrack<T extends MusicTrack>(tracks: readonly T[], previous?: string | null, lastMatchTrack?: MusicTrack): T {
@@ -403,7 +407,7 @@ export function playSound(effect: Effect, strength = 1) {
 function startMusicTrack(audio: NonNullable<typeof graph>, time: number): MusicPlayback {
   const end = time + musicFadeSeconds;
   if (playingMusic) {
-    if (playingMusic.playingSince === undefined) playingMusic.output.disconnect();
+    if (playingMusic.playingSince === undefined) stopPlayback(playingMusic);
     else {
       const gain = playingMusic.output.gain;
       const fadeProgress = Math.min(1, (time - playingMusic.fadeStartedAt) / musicFadeSeconds);
@@ -417,10 +421,32 @@ function startMusicTrack(audio: NonNullable<typeof graph>, time: number): MusicP
   output.gain.setValueAtTime(0, time);
   output.gain.linearRampToValueAtTime(1, end);
   output.connect(audio.music);
-  return { track: musicTrack, output, fadeStartedAt: time, playingSince: time + .055, nextBeat: time + .055, beat: 0 };
+  let recording: MusicPlayback['recording'];
+  if (Object.hasOwn(startrailTracks, musicTrack)) {
+    const media = new Audio(startrailTracks[musicTrack as StartrailTrack]);
+    media.loop = true;
+    const source = audio.context.createMediaElementSource(media);
+    source.connect(output);
+    recording = { media, source };
+  }
+  return { track: musicTrack, output, fadeStartedAt: time, playingSince: time + .055, nextBeat: time + .055, beat: 0, recording };
+}
+
+function stopPlayback(playback: MusicPlayback) {
+  if (playback.recording) {
+    const { media, source } = playback.recording;
+    media.pause(); media.removeAttribute('src'); media.load();
+    source.disconnect();
+  }
+  playback.output.disconnect();
 }
 
 function scheduleTrack(playback: MusicPlayback, time: number, horizon: number) {
+  if (playback.recording) {
+    const { media } = playback.recording;
+    if (media.paused) void media.play().catch(() => {});
+    return;
+  }
   const { track, output } = playback;
   let { nextBeat, beat } = playback;
   nextBeat = Math.max(nextBeat, time + .015);
@@ -469,7 +495,7 @@ function scheduleMusic() {
   scheduleTrack(playingMusic, time, horizon);
   for (const [playback, end] of fadingMusic) {
     if (time >= end) {
-      playback.output.disconnect();
+      stopPlayback(playback);
       fadingMusic.delete(playback);
     } else {
       scheduleTrack(playback, time, Math.min(horizon, end));
@@ -487,7 +513,12 @@ function syncMusic() {
       window.clearInterval(clock);
       clock = undefined;
     }
-    if (playingMusic) playingMusic.playingSince = undefined;
+    if (playingMusic) {
+      playingMusic.playingSince = undefined;
+      playingMusic.recording?.media.pause();
+    }
+    for (const playback of fadingMusic.keys()) stopPlayback(playback);
+    fadingMusic.clear();
   }
 }
 

@@ -1,9 +1,6 @@
 import effectsUrl from '../../assets/startrail/audio/outpost-effects.mp3';
 import cueTimes from '../../assets/startrail/audio/outpost-cues.json';
-import beneathIce from '../../assets/startrail/audio/beneath-the-ice.mp3';
-import unansweredBeacons from '../../assets/startrail/audio/unanswered-beacons.mp3';
-import frozenWindow from '../../assets/startrail/audio/the-frozen-window.mp3';
-import underTheFloor from '../../assets/startrail/audio/something-under-the-floor.mp3';
+import { startrailTracks } from './music.ts';
 import { loadAudioLevels } from '../../platform/audio.ts';
 import type { Point } from './outpost.ts';
 import { supportSpecs } from './support.ts';
@@ -11,7 +8,7 @@ import type { Device } from './support.ts';
 
 type Cue = keyof typeof cueTimes;
 export const deviceVolume = .7;
-const playlist = [beneathIce, unansweredBeacons, frozenWindow, underTheFloor];
+const playlist = Object.values(startrailTracks);
 const volume: Partial<Record<Cue, number>> = {
   eagle: .68, scout: .54, pulse: .63, ak: .50, shotgun: .70, casing: .40, hit: .57, warning: .50, bolt: .58,
 };
@@ -45,7 +42,7 @@ function synthesizeDeviceCue(audio: AudioContext, kind: Device, powered: boolean
   return buffer;
 }
 
-export function createOutpostAudio() {
+export function createOutpostAudio(effectsOnly = false) {
   let context: AudioContext | undefined, effectsGain: GainNode | undefined, masterGain: GainNode | undefined;
   let music: HTMLAudioElement | undefined, musicGain: GainNode | undefined, musicSource: MediaElementAudioSourceNode | undefined;
   let samples: AudioBuffer | undefined, loading: Promise<AudioBuffer | undefined> | undefined;
@@ -69,7 +66,7 @@ export function createOutpostAudio() {
   }
 
   function startTrack() {
-    if (!context || !masterGain || !active || muted || !lastTrack) return;
+    if (effectsOnly || !context || !masterGain || !active || muted || !lastTrack) return;
     if (!music) {
       music = new Audio(lastTrack);
       music.loop = true;
@@ -87,7 +84,7 @@ export function createOutpostAudio() {
       masterGain = context.createGain();
       masterGain.connect(context.destination);
       effectsGain = context.createGain();
-      effectsGain.gain.value = levels.effects / 100;
+      effectsGain.gain.value = effectsOnly ? 1 : levels.effects / 100;
       const limiter = context.createDynamicsCompressor();
       limiter.threshold.value = -12;
       limiter.ratio.value = 4;
@@ -110,8 +107,10 @@ export function createOutpostAudio() {
 
   function begin() {
     active = true; round++;
-    const next = playlist.filter(url => url !== lastTrack);
-    lastTrack = next[Math.floor(Math.random() * next.length)];
+    if (!effectsOnly) {
+      const next = playlist.filter(url => url !== lastTrack);
+      lastTrack = next[Math.floor(Math.random() * next.length)];
+    }
     startTrack();
   }
 

@@ -4,7 +4,6 @@ import { lazy, StrictMode, Suspense, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useTranslation } from 'react-i18next';
 import { elapsedPlaySeconds } from '../../../packages/protocol/profile.ts';
-import { isRoomGame } from '../../../packages/protocol/rooms.ts';
 import licenseUrl from '../../../LICENSE?url&no-inline';
 import logo from './assets/noriverse-icon.png';
 import { boardRules, isBoardGame } from './games/board-rules.ts';
@@ -42,6 +41,7 @@ const LiarPage = lazy(() => import('./platform/liar-page.tsx').then(module => ({
 const SlimePage = lazy(() => import('./platform/slime-page.tsx').then(module => ({ default: module.SlimePage })));
 const MolePage = lazy(() => import('./platform/mole-page.tsx').then(module => ({ default: module.MolePage })));
 const BurgerPage = lazy(() => import('./platform/burger-page.tsx').then(module => ({ default: module.BurgerPage })));
+const StartrailPage = lazy(() => import('./platform/startrail-page.tsx').then(module => ({ default: module.StartrailPage })));
 const ExplorerPage = lazy(() => import('./platform/explorer-pages.tsx'));
 
 function App() {
@@ -136,7 +136,7 @@ function App() {
   async function startGame(mode: GameMode, title?: string) {
     if (route.page !== 'setup') return false;
     const id = route.id;
-    if (mode === 'online' && isRoomGame(id)) {
+    if (mode === 'online') {
       const setupUrl = location.href;
       if (!room.active && room.state !== 'joining') {
         if (!await room.create(id, settings, title)) return false;
@@ -279,6 +279,18 @@ function App() {
               dark={preferences.dark} antialias={preferences.antialias} resolution={preferences.resolution}
               onResolution={preferences.changeResolution} onAntialias={preferences.changeAntialias}
               showTouches={preferences.showTouches} onTouchDisplay={preferences.changeShowTouches} touchStyle={profile.profile?.touchEffect ?? 'soft'}
+              record={online && apiAvailable && profile.profile && !room.testMatch ? profile.record : undefined} />
+          </Suspense>;
+        }
+        if (id === 'startrail') {
+          const coop = online && room.startrail && room.role ? { ...room, startrail: room.startrail, role: room.role } : undefined;
+          if (online && !coop) return <p role="status">{t('loading')}</p>;
+          return <Suspense fallback={<div className="surface stage-loading" role="status">{t('loading')}</div>}>
+            <StartrailPage room={coop} settings={(coop?.settings ?? settings).startrail} ownProfile={profile.profile} navigate={navigate}
+              dark={preferences.dark} antialias={preferences.antialias} resolution={preferences.resolution}
+              onResolution={preferences.changeResolution} onAntialias={preferences.changeAntialias}
+              showTouches={preferences.showTouches} onTouchDisplay={preferences.changeShowTouches} touchStyle={profile.profile?.touchEffect ?? 'soft'}
+              effects={audioLevels.effects} muted={preferences.muted}
               record={online && apiAvailable && profile.profile && !room.testMatch ? profile.record : undefined} />
           </Suspense>;
         }

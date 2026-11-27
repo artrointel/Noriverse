@@ -88,7 +88,22 @@ try {
   const publicView = await (await request('/api/profiles/' + id, 'GET')).json() as PublicProfile;
   assert.deepEqual(publicView.games.burger, expected);
   assert.deepEqual(publicView.recent.map(report => report.id), [race.id]);
+
+  const expedition = { id: crypto.randomUUID(), game: 'startrail', mode: 'online', outcome: 'win', seconds: 187 };
+  await submit(expedition).catch(error => {
+    if (error instanceof Error && error.cause === 400) {
+      throw new Error(`The Worker at ${api.origin} rejected a Startrail co-op result. Deploy the matching Worker before publishing Pages.`, { cause: error });
+    }
+    throw error;
+  });
+  await submit(expedition);
+  const expeditionProfile = await reload();
+  assert.deepEqual(expeditionProfile.games.startrail, { seconds: 187, wins: 1, losses: 0, draws: 0, sessions: 1 });
+  assert.equal(expeditionProfile.totalSeconds, 282);
+  const expeditionPublic = await (await request('/api/profiles/' + id, 'GET')).json() as PublicProfile;
+  assert.deepEqual(expeditionPublic.games.startrail, expeditionProfile.games.startrail);
+  assert(expeditionPublic.recent.some(report => report.id === expedition.id));
 } finally {
   await request(me, 'DELETE', session, { id });
 }
-console.log(`Saved and reloaded ${explorerIds.length} explorer avatars, profile preferences, and separate Burger race and co-op records.`);
+console.log(`Saved and reloaded ${explorerIds.length} explorer avatars, profile preferences, Burger records, and a Startrail co-op result.`);

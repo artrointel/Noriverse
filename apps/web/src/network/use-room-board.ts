@@ -46,6 +46,10 @@ import { advanceMole, createMoleRound, defaultMoleSettings, nextMoleAt, resignMo
 import { advanceBurger, applyBurgerAction, burgerResigned, createBurgerRound, defaultBurgerMinutes, nextBurgerAt, resignBurger, startBurgerRound } from '../games/burger/rules.ts';
 import { defaultBurgerDifficulty } from '../games/burger/balance.ts';
 import type { BurgerAction } from '../games/burger/rules.ts';
+import { commitStartrailStage, createStartrailRound, defaultStartrailSettings } from '../games/startrail/round.ts';
+import type { StartrailStage } from '../games/startrail/round.ts';
+import { mergePilotInput, readExpeditionFrame, readPilotInput } from '../games/startrail/coop.ts';
+import type { ExpeditionFrame, PilotInput } from '../games/startrail/coop.ts';
 
 const lobbySlots = assignReactionSlots(roomRoles);
 const arcadeBroadcastInterval = 85;
@@ -94,6 +98,8 @@ export function useRoomBoard(profile: ProfileSummary | undefined, language: 'ko'
   const activeView = useRef(activity);
   const match = useRef<Match>(blankMatch);
   const arcadeBroadcast = useRef({ sentAt: -Infinity, timer: 0 });
+  const startrailInput = useRef<{ id: string; at: number; value: PilotInput }>(undefined);
+  const startrailFrame = useRef<{ id: string; value: ExpeditionFrame }>(undefined);
   const operation = useRef(0);
   const ready = useRef(false);
   const sentTimeoutChoice = useRef<{ id: string; at: number; choice: TimeoutChoice }>(undefined);
@@ -615,6 +621,7 @@ export function useRoomBoard(profile: ProfileSummary | undefined, language: 'ko'
     if (current.liar) return commitLiar(actor, { kind: 'resign' });
     const now = Date.now();
     if (!matchInProgress(current, now)) return false;
+    if (current.startrail) return finishStartrail(false);
     if (current.burger) {
       const burger = resignBurger(current.burger, actor);
       if (!burger) return false;
@@ -649,6 +656,15 @@ export function useRoomBoard(profile: ProfileSummary | undefined, language: 'ko'
   }
 
   const playing = () => Boolean(match.current.startedAt && !match.current.finishedAt);
+
+  function finishStartrail(success: boolean) {
+    const current = match.current, now = Date.now();
+    if (seat.current?.role !== 'host' || !current.startrail || !matchInProgress(current, now)
+      || success && current.startrail.stage !== '1-4') return false;
+    update({ ...current, finishedAt: now, startrail: { ...current.startrail, result: success ? 'cleared' : 'defeated' } });
+    snapshot();
+    return true;
+  }
 
   function updateHostRecovery(peers: Role[]) {
     const current = match.current;
@@ -759,6 +775,23 @@ export function useRoomBoard(profile: ProfileSummary | undefined, language: 'ko'
           return;
         }
         const current = match.current;
+        if (raw.type === 'startrail-input' || raw.type === 'startrail-frame') {
+          if (!('id' in raw) || raw.id !== current.id || !current.startrail || !current.startedAt || !('value' in raw)) return;
+          if (raw.type === 'startrail-input' && seat.current?.role === 'host' && peer === current.startrail.players[1]
+            && readyForPlay() && matchInProgress(current, Date.now())) {
+            const value = readPilotInput(raw.value);
+            const at = performance.now(), previous = startrailInput.current;
+            if (value && !(previous?.id === current.id && at - previous.at < 19)) {
+              startrailInput.current = { id: current.id, at,
+                value: mergePilotInput(previous?.id === current.id && at - previous.at < 425 ? previous.value : undefined, value) };
+            }
+          } else if (raw.type === 'startrail-frame' && seat.current?.role !== 'host' && peer === 'host'
+            && seat.current && current.startrail.players.includes(seat.current.role)) {
+            const value = readExpeditionFrame(raw.value);
+            if (value?.stage === current.startrail.stage) startrailFrame.current = { id: current.id, value };
+          }
+          return;
+        }
         if (raw.type === 'choose-team') {
           const team = 'team' in raw && readTeamId(raw.team);
           if (team && 'id' in raw && raw.id === current.id) chooseTeam(peer, team);
@@ -1016,6 +1049,7 @@ export function useRoomBoard(profile: ProfileSummary | undefined, language: 'ko'
       mockSeats: mocks.length ? mocks : undefined, puzzle,
       slime: current.game === 'slime' ? createOrbitRound(seats) : undefined,
       mole: current.moleConfig ? createMoleRound(current.moleConfig, seats) : undefined,
+      startrail: current.game === 'startrail' ? createStartrailRound(seats) : undefined,
       burgerTeams: undefined,
       burger: current.burgerMinutes ? createBurgerRound(current.burgerMinutes, seats, undefined, current.burgerMode, current.burgerDifficulty, teams) : undefined,
       sketch: current.sketchConfig ? makeSketchRound(seats, drawingDeck.current[0], chooseSketchMap(current.sketchConfig.map)) : undefined,
@@ -1033,6 +1067,7 @@ export function useRoomBoard(profile: ProfileSummary | undefined, language: 'ko'
     burger: round.burgerMinutes ?? defaultBurgerMinutes,
     burgerMode: round.burgerMode ?? 'race',
     burgerDifficulty: round.burgerDifficulty ?? defaultBurgerDifficulty,
+    startrail: round.startrailConfig ?? defaultStartrailSettings,
   };
 
   async function configureMatch(settings: MatchSettings) {
@@ -1081,7 +1116,7 @@ export function useRoomBoard(profile: ProfileSummary | undefined, language: 'ko'
     canStart: Boolean(!changingGame && startingSeats && (!teams || validTeamLineup(fillRoomTeams(teams, startingSeats), startingSeats))),
     testMatch: Boolean(round.mockSeats?.length),
     mockControls: import.meta.env.DEV && hostRosterReady && Boolean(code) && !roomEnded && !started ? {
-      canAdd: nextMockSeats.length + Math.max(1, participants.length) < roomPlayerCapacity(game, round.burgerMode),
+      canAdd: game !== 'startrail' && nextMockSeats.length + Math.max(1, participants.length) < roomPlayerCapacity(game, round.burgerMode),
       canRemove: nextMockSeats.length > 0,
       add: () => syncLobbySeats(nextMockSeats.length + 1),
       remove: () => syncLobbySeats(Math.max(0, nextMockSeats.length - 1)),
@@ -1105,6 +1140,43 @@ export function useRoomBoard(profile: ProfileSummary | undefined, language: 'ko'
     displayStart: matchBeginsAt(round) ? matchBeginsAt(round) + (round.clockOffset ?? 0) : 0,
     roundOutcome: role ? matchOutcome(round, role) : undefined,
     burger: round.burger,
+    startrail: round.startrail,
+    startrailChannel: {
+      receiveInput() {
+        const field = startrailInput.current;
+        if (!readyForPlay() || !field || field.id !== match.current.id || performance.now() - field.at >= 425) return;
+        const value = field.value;
+        field.value = { ...value, pressed: 0 };
+        return value;
+      },
+      receiveFrame() {
+        const field = startrailFrame.current;
+        if (field?.id === match.current.id && field.value.stage === match.current.startrail?.stage) return field.value;
+      },
+      sendInput(value: PilotInput) {
+        const current = match.current;
+        return Boolean(current.startrail && seat.current?.role === current.startrail.players[1] && readyForPlay()
+          && link.current?.send({ type: 'startrail-input', id: current.id, value }));
+      },
+      sendFrame(value: ExpeditionFrame) {
+        const current = match.current;
+        if (seat.current?.role === 'host' && value.stage === current.startrail?.stage && readyForPlay()) {
+          link.current?.send({ type: 'startrail-frame', id: current.id, value }, current.startrail.players[1]);
+        }
+      },
+      checkpoint(stage: StartrailStage) {
+        const current = match.current;
+        if (seat.current?.role !== 'host' || !current.startrail || !matchInProgress(current, Date.now())) return false;
+        const next = commitStartrailStage(current.startrail, stage);
+        if (!next) return false;
+        startrailInput.current = undefined;
+        update({ ...current, startrail: next });
+        snapshot();
+        return true;
+      },
+      finish: finishStartrail,
+      interval: Object.values(connectionPaths).includes('relay') ? 125 : 65,
+    },
     burgerAction(action: BurgerAction) {
       const current = match.current, own = seat.current?.role;
       if (!own || !readyForPlay() || !current.burger || current.finishedAt) return false;

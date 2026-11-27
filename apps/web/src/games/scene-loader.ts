@@ -2,14 +2,20 @@ import type Phaser from 'phaser';
 import type { GameId } from '../../../../packages/protocol/games.ts';
 import type { GameView } from './game-view.ts';
 import type { RoundCue } from './round-cues.ts';
+import type { RenderSize } from './render-resolution.ts';
 
-export type SceneFactory = (view: () => GameView) => {
+export type GameEngine = { resize: (size: RenderSize) => void; refreshInputBounds: () => void;
+  setPaused: (paused: boolean) => void; destroy: () => void };
+type SceneConfig = {
   preload?(this: Phaser.Scene): void;
   create(this: Phaser.Scene): void;
   update?(this: Phaser.Scene, time: number, delta: number): void;
   announcementSound?(cue: RoundCue): boolean;
   pixelArt?: boolean;
 };
+type EngineConfig = { mount: (parent: HTMLElement, size: RenderSize, ready: () => void, drawCues: () => void) => GameEngine;
+  announcementSound?: (cue: RoundCue) => boolean };
+export type SceneFactory = (view: () => GameView) => SceneConfig | EngineConfig;
 
 export const sceneLoaders: Record<GameId, () => Promise<SceneFactory>> = {
   omok: () => import('./omok/scene.ts').then(module => module.omokScene),
@@ -23,4 +29,5 @@ export const sceneLoaders: Record<GameId, () => Promise<SceneFactory>> = {
   slime: () => import('./slime/scene.ts').then(module => module.slimeScene),
   mole: () => import('./mole/scene.ts').then(module => module.moleScene),
   burger: () => import('./burger/scene.ts').then(module => module.burgerScene),
+  startrail: () => import('./startrail/mount.ts').then(module => module.startrailScene),
 };

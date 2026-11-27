@@ -15,7 +15,7 @@
             <option value="solori">솔오리</option>
             <option value="kommi">꼬미</option>
           </select>
-          <label class="ally-option"><input id="expedition-ally" type="checkbox"> 동행 대원</label>
+          <label class="ally-option"><input id="expedition-ally" type="checkbox"> AI 동행 대원</label>
           <label class="ally-option"><input id="training-dummy" type="checkbox"> 치료 연습</label>
           <button id="launch" type="button" disabled>새 탐사</button>
           <a id="game-library" href="../">놀이버스 게임 목록</a>
@@ -86,6 +86,10 @@
         </footer>
       </section>
     </main>
-    <script type="module" src="/src/startrail.ts"></script>
+    <script type="module">
+      import { routeHref } from '/src/platform/route-href.ts';
+      if (import.meta.env.DEV) await import('/src/startrail.ts');
+      else location.replace(routeHref('/games/startrail/setup'));
+    </script>
   </body>
 </html>

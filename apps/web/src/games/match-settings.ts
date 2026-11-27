@@ -16,6 +16,8 @@ import { defaultBurgerMinutes } from './burger/rules.ts';
 import type { BurgerMinutes, BurgerMode } from './burger/rules.ts';
 import { defaultBurgerDifficulty } from './burger/balance.ts';
 import type { BurgerDifficulty } from './burger/balance.ts';
+import { defaultStartrailSettings } from './startrail/round.ts';
+import type { StartrailSettings } from './startrail/round.ts';
 
 export type MatchSettings = {
   turnLimit: TurnLimit;
@@ -31,6 +33,7 @@ export type MatchSettings = {
   burger: BurgerMinutes;
   burgerMode: BurgerMode;
   burgerDifficulty: BurgerDifficulty;
+  startrail: StartrailSettings;
 };
 
 export const defaultMatchSettings: MatchSettings = {
@@ -40,6 +43,7 @@ export const defaultMatchSettings: MatchSettings = {
   burger: defaultBurgerMinutes,
   burgerMode: 'race',
   burgerDifficulty: defaultBurgerDifficulty,
+  startrail: defaultStartrailSettings,
 };
 
 export function matchSettingsForLanguage(language: SketchSettings['language']): MatchSettings {

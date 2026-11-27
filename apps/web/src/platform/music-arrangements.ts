@@ -103,6 +103,8 @@ export const musicMoods = {
   glassDistrict: ['deepHouse', 'night', 'rhythmic'], moonbaseSignal: ['cinematic', 'tense', 'cosmic'],
   harborSocial: ['salsa', 'warm', 'energetic'], greenCathedral: ['baroque', 'harpsichord'],
   beforeFirstTrain: ['strings', 'melancholy', 'slow'],
+  beneathIce: ['ambient', 'slow'], unansweredBeacons: ['cosmic', 'tense'],
+  frozenWindow: ['melancholy', 'ambient'], underTheFloor: ['tense', 'rhythmic'],
 } as const;
 
 export type Voice = (note: number, length: number, gain: number, wave?: OscillatorType,

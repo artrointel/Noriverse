@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import heroArt from '../assets/hero-orbit.jpg';
 import { apiAvailable } from '../network/api.ts';
 import type { GuestRoom } from '../network/guest-seat.ts';
-import { isRoomGame } from '../../../../packages/protocol/rooms.ts';
 import type { ReactNode, Ref } from 'react';
 import type { CatalogGameId } from '../../../../packages/protocol/games.ts';
 import { isOnlineOnlyGame, roomCapacity, supportsPlayerCount } from '../../../../packages/protocol/games.ts';
@@ -70,8 +69,7 @@ export function GameSelectionGrid<Id extends CatalogGameId>({ ids, selected, onS
 function GameLaunchLink({ id, navigate, className }: { id: CatalogGameId; navigate: Navigate; className: string }) {
   const { t } = useTranslation();
   const label = <><i className="play-glyph" aria-hidden="true" />{t('selectGame')}</>;
-  if (isRoomGame(id)) return <RouteLink href={gamePath(id, 'setup')} navigate={navigate} className={className}>{label}</RouteLink>;
-  return <a href={import.meta.env.BASE_URL + games[id].launchPath} className={className}>{label}</a>;
+  return <RouteLink href={gamePath(id, 'setup')} navigate={navigate} className={className}>{label}</RouteLink>;
 }
 
 function GamePreview({ id, active, navigate, onClose }: { id: CatalogGameId; active: boolean; navigate: Navigate; onClose: () => void }) {
@@ -104,8 +102,8 @@ function GamePreview({ id, active, navigate, onClose }: { id: CatalogGameId; act
         </section>
         <div className="preview-modes">
           <span>{t('gameMode')}</span>
-          <strong>{isRoomGame(id) && isOnlineOnlyGame(id) ? t(apiAvailable ? 'newRoom' : 'roomUnavailable')
-            : apiAvailable && isRoomGame(id) ? t('newRoom') + ' · ' + t('local') : t('local')}</strong>
+          <strong>{isOnlineOnlyGame(id) ? t(apiAvailable ? 'newRoom' : 'roomUnavailable')
+            : apiAvailable ? t('newRoom') + ' · ' + t('local') : t('local')}</strong>
         </div>
         <GameLaunchLink id={id} navigate={navigate} className="button button-primary preview-play" />
       </div>

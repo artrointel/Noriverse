@@ -20,6 +20,7 @@ import { orbitSceneHeight } from '../games/slime/rules.ts';
 import { orbitKeys } from '../games/slime/controls.ts';
 import { burgerSceneHeight, fitBurgerPixels, maxBurgerPixelStep } from '../games/burger/layout.ts';
 import { loadGameFont } from '../games/game-font.ts';
+import { startrailViewport } from '../games/startrail/round.ts';
 import { sichuanSceneHeight } from '../games/sichuan/options.ts';
 import { liarSceneHeight } from '../games/liar/rules.ts';
 import { sketchSceneHeight } from '../games/sketch/hud.ts';
@@ -38,7 +39,7 @@ import type { RoundAnnouncement } from '../games/round-announcement.ts';
 
 export function GameStage({ id, matchId, antialias, resolution, onResolution, onAntialias, view, setCursor, info, infoStatus, yourTurn, timer, result, resultVisible, resultPending, decision, onShowResult,
   showTouches, onTouchDisplay, touchStyle, remoteTouch, onTouch, reactions, ownProfile, onReady, progress, beginsAt = 0, ending, endAction,
-  stageContext, interaction, playfieldContent, landscapeFullscreen = false }: {
+  stageContext, interaction, playfieldContent, graphicsControls, landscapeFullscreen = false }: {
   id: GameId; matchId: string; antialias: boolean; view: GameView; setCursor: (cursor: number | null) => void;
   resolution: RenderResolution; onResolution: (value: RenderResolution) => void; onAntialias: (value: boolean) => void;
   info?: ReactNode; infoStatus?: string; yourTurn: boolean; timer?: ReactNode; result?: ReactNode; decision?: ReactNode;
@@ -49,6 +50,7 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
   onReady?: () => void; progress?: ReactNode; interaction?: ReactNode; playfieldContent?: ReactNode;
   beginsAt?: number; ending?: RoundAnnouncement['ending']; endAction?: ReactNode;
   stageContext?: { mode: string; map: string };
+  graphicsControls?: ReactNode;
   landscapeFullscreen?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -59,7 +61,7 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
   const engine = useRef<ReturnType<typeof mountGame>>(null);
   const centered = useRef(false);
   const sceneHeight = isTilePuzzle(id) ? sichuanSceneHeight : id === 'liar' ? liarSceneHeight : id === 'sketch' ? sketchSceneHeight
-    : id === 'slime' ? orbitSceneHeight : id === 'burger' ? burgerSceneHeight : tableSize;
+    : id === 'slime' ? orbitSceneHeight : id === 'burger' ? burgerSceneHeight : id === 'startrail' ? startrailViewport.height : tableSize;
   const requestedSize = useRef({ frame: { width: tableSize, height: sceneHeight }, buffer: { width: tableSize, height: sceneHeight } });
   const [actualSize, setActualSize] = useState(requestedSize.current);
   const [pixelStep, setPixelStep] = useBurgerPixelStep();
@@ -86,7 +88,7 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
   const notifyReady = useEffectEvent(() => onReady?.());
   const boardLabel = id === 'physics' ? 'physicsBoard' : id === 'othello' ? 'othelloBoard' : id === 'chess' ? 'chessBoard' : id === 'sichuan' ? 'sichuanBoard'
     : id === 'memory' ? 'memoryBoard' : id === 'sketch' ? 'sketchCanvas' : id === 'liar' ? 'liarTable' : id === 'slime' ? 'slimeBoard'
-      : id === 'mole' ? 'moleBoard' : id === 'burger' ? 'burgerBoard' : 'board';
+      : id === 'mole' ? 'moleBoard' : id === 'burger' ? 'burgerBoard' : id === 'startrail' ? 'startrail' : 'board';
 
   useLayoutEffect(() => { current.current = view; announcement.current = announcements; });
   useEffect(() => { setMatchMusic(id, matchId); }, [id, matchId]);
@@ -369,8 +371,8 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
             <h2 id={helpId + '-settings'}>{t('inGameSettings')}</h2>
             <div className="stage-settings-panel">
               <label><input type="checkbox" role="switch" checked={showTouches} onChange={event => onTouchDisplay(event.target.checked)} />{t('touchEffects')}</label>
-              {id !== 'burger' && <label><input type="checkbox" checked={antialias} onChange={event => onAntialias(event.target.checked)} />{t('antialias')}</label>}
-              {id !== 'burger' && antialias !== roundAntialias && <small>{t('graphicsHelp')}</small>}
+              {id !== 'burger' && id !== 'startrail' && <label><input type="checkbox" checked={antialias} onChange={event => onAntialias(event.target.checked)} />{t('antialias')}</label>}
+              {id !== 'burger' && id !== 'startrail' && antialias !== roundAntialias && <small>{t('graphicsHelp')}</small>}
               <label className="stage-resolution">
                 <span>{t('resolution')}</span>
                 <select value={resolution} onChange={event => onResolution(readResolution(event.target.value))}>
@@ -385,6 +387,7 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
                 <input id={helpId + '-pixel'} type="range" min={1} max={maxBurgerPixelStep} step={1} value={pixelStep}
                   onChange={event => setPixelStep(Number(event.currentTarget.value))} />
               </div>}
+              {graphicsControls}
               {status === 'ready' && <>
                 <output className="applied-resolution">{t('resolutionApplied', actualSize.buffer)}</output>
                 {actualSize.frame.width !== actualSize.buffer.width && <small>{t('resolutionDisplay', actualSize.frame)}</small>}
@@ -403,7 +406,7 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
             aria-describedby={helpId + '-body'}
             onBlur={() => setCursor(null)}
             onPointerDownCapture={handleTouch}
-            onKeyDown={id === 'physics' || id === 'sketch' || id === 'liar' ? undefined : onKeyDown}
+            onKeyDown={id === 'physics' || id === 'sketch' || id === 'liar' || id === 'startrail' ? undefined : onKeyDown}
           >
             <div className="touch-layer" aria-hidden="true">{bursts.map(burst => <TouchBurst key={burst.id} effect={burst.effect} remote={burst.remote}
               style={{ left: burst.x, top: burst.y }} onEnd={() => setBursts(current => current.filter(item => item.id !== burst.id))} />)}</div>
@@ -429,7 +432,7 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
         </header>
         <p id={helpId + '-body'}>{t(id === 'physics' ? 'physicsHelp' : id === 'othello' ? 'othelloHelp' : id === 'chess' ? 'chessHelp' : id === 'sichuan' ? 'sichuanHelp'
           : id === 'memory' ? 'memoryHelp' : id === 'sketch' ? 'sketchHelp' : id === 'liar' ? 'liarHelp' : id === 'slime' ? 'slimeHelp'
-            : id === 'mole' ? 'moleHelp' : id === 'burger' ? 'burgerHelp' : 'boardHelp')}
+            : id === 'mole' ? 'moleHelp' : id === 'burger' ? 'burgerHelp' : id === 'startrail' ? 'startrailHelp' : 'boardHelp')}
           {(id === 'omok' || id === 'chess') && <> {t('previewMoveHelp')}</>}
           {id === 'othello' && <span className="touch-move-help"> {t('touchMoveHelp')}</span>}
         </p>

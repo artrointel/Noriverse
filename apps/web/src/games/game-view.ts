@@ -10,6 +10,7 @@ import type { LiarHudView } from './liar/hud.ts';
 import type { OrbitView } from './slime/scene.ts';
 import type { MoleView } from './mole/scene.ts';
 import type { BurgerView } from './burger/scene.ts';
+import type { StartrailView } from './startrail/mount.ts';
 
 export interface GameView {
   history: number[];
@@ -32,6 +33,7 @@ export interface GameView {
   slime?: OrbitView;
   mole?: MoleView;
   burger?: BurgerView;
+  startrail?: StartrailView;
   sketch?: { board: readonly Ink[]; color: number; width: number; brush: number; map: SketchMap; epoch: string;
     send: (lines: Ink[]) => void; hud: SketchHudView; online: boolean };
   sichuan?: { board: readonly Tile[]; size: SichuanSize; theme: SichuanTheme; selected?: number;

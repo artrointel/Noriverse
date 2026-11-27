@@ -29,6 +29,10 @@ export function mountGame(parent: HTMLElement, id: GameId, antialias: boolean, i
       case 'finished': return playSound('finish');
     }
   });
+  if ('mount' in scene) {
+    const engine = scene.mount(parent, size, onReady, () => cueLayer.render(announcement()));
+    return { ...engine, destroy() { cueLayer.destroy(); engine.destroy(); } };
+  }
 
   function applyResolution(game: Phaser.Game) {
     if (!camera) return;
