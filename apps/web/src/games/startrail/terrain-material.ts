@@ -7,6 +7,11 @@ import type { Light } from './visibility.ts';
 import { createReliefShader } from './terrain-relief-gl.ts';
 
 export const terrainTextureScale = 2;
+export function terrainBakeScale(world: { width: number; height: number }) {
+  // Keep the color and normal canvases inside the same 4K working range. Preserve whole texels per tile.
+  const longest = Math.max(world.width, world.height);
+  return Math.min(terrainTextureScale * tileSize, Math.floor(4096 * tileSize / longest)) / tileSize;
+}
 const reliefContrast = .5;
 const slopeGain = .032;
 
@@ -49,10 +54,10 @@ export function bakeTileNormals(tiles: HTMLImageElement, atlasColumns = 2, metal
   return atlas.canvas;
 }
 
-export function blendTileBoundaries(image: ImageData, floor: readonly (readonly boolean[])[], open: boolean) {
+export function blendTileBoundaries(image: ImageData, floor: readonly (readonly boolean[])[], open: boolean, scale = terrainTextureScale) {
   const { width, data } = image;
-  const size = tileSize * terrainTextureScale;
-  const span = 7 * terrainTextureScale;
+  const size = Math.round(tileSize * scale);
+  const span = Math.round(7 * scale);
   const weights = Array.from({ length: span }, (_, i) => {
     const t = 1 - (i + .5) / span;
     return .5 * t * t * (3 - 2 * t);
@@ -136,12 +141,12 @@ export function drawTileDetail(color: CanvasRenderingContext2D, height: CanvasRe
   color.restore(); height.restore();
 }
 
-function bakeTerrainNormals(tiles: CanvasRenderingContext2D, details: CanvasRenderingContext2D, material: ExpeditionMap['material']) {
+function bakeTerrainNormals(tiles: CanvasRenderingContext2D, details: CanvasRenderingContext2D, material: ExpeditionMap['material'], scale: number) {
   const { width, height } = tiles.canvas;
   const normals = tiles.getImageData(0, 0, width, height);
   const { data } = normals;
   const relief = details.getImageData(0, 0, width, height).data;
-  const cell = tileSize * terrainTextureScale;
+  const cell = Math.round(tileSize * scale);
   const stride = width * 4;
   const elevation = (i: number) => 126 + (relief[i] - 126) * (relief[i + 3] / 255);
   for (let row = 0; row < height / cell; row++) for (let column = 0; column < width / cell; column++) {
@@ -178,11 +183,10 @@ function makeRaster(width: number, height: number): ReliefRaster {
 }
 
 export function createTerrainRelief(tiles: CanvasRenderingContext2D, details: CanvasRenderingContext2D, material = outpostStage.material,
-  blendFloor?: readonly (readonly boolean[])[]) {
-  const normals = bakeTerrainNormals(tiles, details, material);
-  if (blendFloor) blendTileBoundaries(normals, blendFloor, true);
+  blendFloor?: readonly (readonly boolean[])[], scale = terrainTextureScale) {
+  const normals = bakeTerrainNormals(tiles, details, material, scale);
+  if (blendFloor) blendTileBoundaries(normals, blendFloor, true, scale);
   const { width: columns, height: rows, data: normal } = normals;
-  const scale = terrainTextureScale;
   let shader: ReturnType<typeof createReliefShader> | null;
   const stationary = new WeakMap<Light['origin'], ReliefRaster>();
   let scratch: ReliefRaster | undefined;
@@ -258,7 +262,7 @@ export function createTerrainRelief(tiles: CanvasRenderingContext2D, details: Ca
     const power = light.amount * strength * 3.9;
     let sourceX = 0, sourceY = 0, reduction = 1;
     if (!light.stationary && shader === undefined) shader = createReliefShader(normals, scale, reliefContrast) ?? null;
-    let image = light.stationary ? undefined : shader?.paint(bounds, light, power, ax, ay, cone);
+    let image = light.stationary ? undefined : shader?.paint(bounds, view, light, power, ax, ay, cone);
     if (!image) {
       // Keep moving lights on the world grid. A software rasterizer only needs one lighting sample per world pixel.
       const x = Math.floor(minX / scale), y = Math.floor(minY / scale);

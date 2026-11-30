@@ -3,6 +3,7 @@ import type { SceneFactory } from '../scene-loader.ts';
 import { OutpostScene } from './scene.ts';
 import type { CoopSceneLink } from './coop.ts';
 import type { StartrailSettings, StartrailStage } from './round.ts';
+import { startrailMaxFps } from './round.ts';
 
 export type StartrailView = {
   settings: StartrailSettings; coop?: CoopSceneLink; active: boolean; interval: number; language: 'ko' | 'en';
@@ -40,6 +41,7 @@ export const startrailScene: SceneFactory = view => ({
       render: { clearBeforeRender: false, antialias: false, transparent: true },
       backgroundColor: '#020409', disableContextMenu: true, audio: { noAudio: true },
       scale: { mode: Phaser.Scale.NONE },
+      fps: { limit: startrailMaxFps, smoothStep: false },
       physics: { default: 'matter', matter: { gravity: { x: 0, y: 0 }, autoUpdate: false } }, scene,
     });
     const applySize = () => {

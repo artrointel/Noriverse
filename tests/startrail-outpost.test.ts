@@ -18,13 +18,42 @@ import { arrivalRadius, companionCombatWeight, concealed, EncounterDirector, enc
   openPath, partyEncounter, partyOutsideArrival, scaledPatrols } from '../apps/web/src/games/startrail/encounters.ts';
 import { LayerFade, SceneFade } from '../apps/web/src/games/startrail/scene-fade.ts';
 import { pilots, simulateExpedition, simulationStages } from '../scripts/startrail-balance.ts';
-import { blendTileBoundaries, terrainTextureScale } from '../apps/web/src/games/startrail/terrain-material.ts';
+import { blendTileBoundaries, terrainBakeScale, terrainTextureScale } from '../apps/web/src/games/startrail/terrain-material.ts';
+import { combineBlockers } from '../apps/web/src/games/startrail/raycast-grid.ts';
+import { visibilityRayBins } from '../apps/web/src/games/startrail/occlusion.ts';
 import { powerTransfer } from '../apps/web/src/games/startrail/power-transfer.ts';
 import { routeSignal } from '../apps/web/src/games/startrail/route-signal.ts';
 
 const cell = (point: Point) => [Math.floor(point.x / tileSize), Math.floor(point.y / tileSize)] as const;
 const label = (x: number, y: number) => `${x}:${y}`;
 const at = (point: Point) => label(...cell(point));
+
+test('indexed collision and light rays preserve the selected front and back surfaces', () => {
+  const moving = [{ x: 382, y: 199, width: 22, height: 26 }, { x: 405, y: 220, width: 30, height: 28 }];
+  const all = [...debrisStage.obstacles, ...moving];
+  const indexed = combineBlockers(debrisStage.obstacles, moving);
+  for (const origin of [debrisStage.landing, debrisStage.relayAccess, { x: 381, y: 200 }, { x: -1, y: -2 }]) {
+    const fan = visibilityRayBins(origin, all);
+    for (let turn = 0; turn < 128; turn++) {
+      const angle = turn * Math.PI / 64 - Math.PI;
+      const dx = Math.cos(angle), dy = Math.sin(angle);
+      for (const edge of ['front', 'back'] as const) {
+        assert.equal(rayDistance(origin, dx, dy, 264, fan(angle), edge), rayDistance(origin, dx, dy, 264, all, edge));
+        assert.equal(rayDistance(origin, dx, dy, 264, indexed, edge, 8, moving[0]),
+          rayDistance(origin, dx, dy, 264, all, edge, 8, moving[0]));
+      }
+    }
+  }
+});
+
+test('large maps bake tiles and normal maps on an integral shared grid that stays within 4K', () => {
+  assert.equal(terrainBakeScale(outpostStage.world), terrainTextureScale);
+  for (const { world } of [outpostStage, observatoryStage, auroraStage, debrisStage]) {
+    const scale = terrainBakeScale(world);
+    assert.ok(Number.isInteger(tileSize * scale));
+    assert.ok(Math.max(world.width, world.height) * scale <= 4096);
+  }
+});
 
 test('the wider camera keeps the same screen aspect, map bounds and aim projection', () => {
   const origin = { x: 121, y: 276 };

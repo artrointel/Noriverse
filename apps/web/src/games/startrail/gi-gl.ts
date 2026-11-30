@@ -137,21 +137,22 @@ export function createRadianceRenderer() {
   const { width, height } = indirectSize;
   canvas.width = width;
   canvas.height = height;
-  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false,
+  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true,
     failIfMajorPerformanceCaveat: true, powerPreference: 'high-performance' });
   if (!gl) return;
   if (usesSoftwareWebGL(gl)) { gl.getExtension('WEBGL_lose_context')?.loseContext(); return; }
   let resources = initialize(gl);
+  let uploadedGeometry = -1;
   let gpuMs: number | undefined;
   let frame = 0;
   const pending: WebGLQuery[] = [];
   const lose = (event: Event) => { event.preventDefault(); resources = undefined; pending.length = 0; gpuMs = undefined; };
-  const restore = () => { resources = initialize(gl); };
+  const restore = () => { resources = initialize(gl); uploadedGeometry = -1; };
   canvas.addEventListener('webglcontextlost', lose);
   canvas.addEventListener('webglcontextrestored', restore);
 
   return {
-    paint(material: HTMLCanvasElement, light: HTMLCanvasElement, walls: HTMLCanvasElement, cascades: boolean, span: number) {
+    paint(material: HTMLCanvasElement, light: HTMLCanvasElement, walls: HTMLCanvasElement, cascades: boolean, span: number, geometry: number) {
       const r = resources;
       if (!r || gl.isContextLost()) return;
       const { timer, inputs, seedTarget, layers, diffuseTarget, programs } = r;
@@ -183,8 +184,9 @@ export function createRadianceRenderer() {
       };
       [material, light, walls].forEach((source, i) => {
         bind(i, inputs[i]);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        if (i === 1 || geometry !== uploadedGeometry) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
       });
+      uploadedGeometry = geometry;
       const source = programs[0];
       begin(source, seedTarget);
       gl.uniform1i(source.uniform('uMaterial'), 0);
@@ -230,6 +232,7 @@ export function createRadianceRenderer() {
       return canvas;
     },
     timing() { return { supported: !!resources?.timer, ms: gpuMs }; },
+    available() { return !!resources && !gl.isContextLost(); },
     resetTiming() {
       for (const query of pending.splice(0)) gl.deleteQuery(query);
       gpuMs = undefined;
@@ -240,6 +243,9 @@ export function createRadianceRenderer() {
       canvas.removeEventListener('webglcontextrestored', restore);
       for (const query of pending.splice(0)) gl.deleteQuery(query);
       resources?.dispose();
+      resources = undefined;
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      canvas.width = canvas.height = 0;
     },
   };
 }
@@ -281,7 +287,11 @@ function initialize(gl: WebGL2RenderingContext) {
     const halfFloat = !!gl.getExtension('EXT_color_buffer_float');
     const { width, height } = indirectSize;
     for (const pass of [seed, cascade, average, resolve]) programs.push(linkWebGL2Program(gl, fullscreenTriangle, pass));
-    const inputs = [texture(gl.LINEAR), texture(gl.LINEAR), texture(gl.NEAREST)];
+    const inputs = [gl.LINEAR, gl.LINEAR, gl.NEAREST].map(filter => {
+      const input = texture(filter);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      return input;
+    });
     const seedTarget = target(width, height);
     const layers = [[4, 4, 8, .65, 9], [8, 8, 32, 9, 31], [16, 16, 128, 31, 86]].map(([spacing, tiles, count, near, far]) => {
       const columns = Math.ceil(width / spacing), rows = Math.ceil(height / spacing);

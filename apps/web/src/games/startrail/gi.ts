@@ -1,11 +1,14 @@
-import type { Box } from './outpost.ts';
+import type { Box, Point } from './outpost.ts';
 import { balance, screen } from './outpost.ts';
 import { createRadianceRenderer, indirectSize } from './gi-gl.ts';
 import { surface } from './visibility.ts';
+import type { Light } from './visibility.ts';
+import { blockersInRect, sameBlockers } from './raycast-grid.ts';
 
 export type IndirectMode = 'direct' | 'cascades' | 'local' | 'diffusion';
 export type LightingOptions = { mode: IndirectMode; directStrength: number; strength: number; preview: boolean };
 export type IndirectField = { image: HTMLCanvasElement; view: Box };
+type IndirectInput = { origin: Point; heading?: number; lights: readonly Light[]; flashes: readonly object[] };
 
 export function createIndirectLighting() {
   const { width, height } = indirectSize;
@@ -16,33 +19,42 @@ export function createIndirectLighting() {
   let walls: CanvasRenderingContext2D | undefined;
   let gpu: ReturnType<typeof createRadianceRenderer> | null;
   let diffuse: ReturnType<typeof makeDiffusion> | undefined;
-  let cache: CanvasRenderingContext2D | undefined;
   let field: IndirectField | undefined;
-  let recalculate = false, refreshedAt = 0, lastBlockerCount = 0, gpuUpdates = 0;
+  let recalculate = false, refreshedAt = 0, gpuUpdates = 0, geometry = 0;
+  let preparedView: Box | undefined, preparedWalls: readonly Box[] = [];
   let cpuMs = 0;
   let previousFlashes: readonly object[] = [];
-  let previousFlashlight = true;
+  let previousInput: IndirectInput | undefined, previousLights = '';
   let backend: 'direct' | 'gpu' | 'cpu' = 'direct';
   let mode: IndirectMode = 'direct';
 
   return {
     capture(terrain: HTMLCanvasElement, camera: Box, terrainScale: number, blockers: readonly Box[], nextMode: IndirectMode,
-      flashes: readonly object[] = [], flashlightOn = true) {
+      input: IndirectInput) {
       if (mode !== nextMode) { gpu?.resetTiming(); field = undefined; mode = nextMode; }
       if (mode === 'direct') { backend = 'direct'; return false; }
-      const cost = backend === 'gpu' ? gpu?.timing().ms ?? 0 : cpuMs;
-      const refreshLimit = flashes.length && backend === 'gpu' ? balance.indirect.flashRefreshMs : 240;
-      const refreshInterval = Math.min(refreshLimit, Math.max(1000 / 30, cost * 2.5));
-      const lightsChanged = flashlightOn !== previousFlashlight || flashes.length !== previousFlashes.length ||
+      const { flashes } = input;
+      const minInterval = backend === 'cpu' ? Math.min(240, Math.max(1000 / 12, cpuMs * 4)) :
+        flashes.length ? balance.indirect.flashRefreshMs : 65;
+      const lightsChanged = flashes.length !== previousFlashes.length ||
         flashes.some((flash, i) => flash !== previousFlashes[i]);
       const age = performance.now() - refreshedAt;
-      const moved = field && Math.abs(camera.x - field.view.x) + Math.abs(camera.y - field.view.y) > 28;
-      recalculate = !field || lightsChanged || blockers.length !== lastBlockerCount || Math.abs(camera.width - field.view.width) > 20 ||
-        moved && age >= 1000 / 30 || age >= refreshInterval;
+      const nearbyLights = input.lights.map(light =>
+        [Math.round(light.origin.x / 4), Math.round(light.origin.y / 4), Math.round(light.amount * 32), Math.round((light.heading ?? 0) * 16)].join(',')).join('|');
+      const localWalls = blockersInRect(blockers, camera);
+      const sameWalls = sameBlockers(localWalls, preparedWalls);
+      const moved = previousInput && Math.hypot(input.origin.x - previousInput.origin.x, input.origin.y - previousInput.origin.y) > 4;
+      const turn = (input.heading ?? 0) - (previousInput?.heading ?? 0);
+      const rotated = Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn))) > .05;
+      const cameraMoved = field && Math.abs(camera.x - field.view.x) + Math.abs(camera.y - field.view.y) > 12;
+      recalculate = !field || (input.heading === undefined) !== (previousInput?.heading === undefined) ||
+        Math.abs(camera.width - field.view.width) > 12 || backend === 'gpu' && !gpu?.available() ||
+        age >= minInterval && (lightsChanged || !!flashes.length || moved || rotated || cameraMoved ||
+          nearbyLights !== previousLights || !sameWalls || backend === 'cpu' && age >= 250 && mode !== 'diffusion');
       if (!recalculate) return false;
       previousFlashes = flashes;
-      previousFlashlight = flashlightOn;
-      lastBlockerCount = blockers.length;
+      previousInput = input;
+      previousLights = nearbyLights;
       if (terrain !== terrainSource || !materialBase) {
         materialBase = surface(Math.ceil(terrain.width / terrainScale * materialScale), Math.ceil(terrain.height / terrainScale * materialScale), true);
         materialBase.imageSmoothingEnabled = true;
@@ -51,13 +63,18 @@ export function createIndirectLighting() {
       }
       material ??= surface(width, height, true);
       walls ??= surface(width, height, true);
+      if (camera.x === preparedView?.x && camera.y === preparedView.y && camera.width === preparedView.width &&
+        camera.height === preparedView.height && sameWalls) return true;
+      preparedView = camera;
+      preparedWalls = localWalls;
+      geometry++;
       material.imageSmoothingEnabled = true;
       material.drawImage(materialBase.canvas, camera.x * materialScale, camera.y * materialScale, camera.width * materialScale,
         camera.height * materialScale, 0, 0, width, height);
       walls.clearRect(0, 0, width, height);
       walls.fillStyle = '#fff';
       const sx = width / camera.width, sy = height / camera.height;
-      for (const block of blockers) {
+      for (const block of localWalls) {
         const x = Math.floor((block.x - camera.x) * sx), y = Math.floor((block.y - camera.y) * sy);
         const right = Math.ceil((block.x + block.width - camera.x) * sx);
         const bottom = Math.ceil((block.y + block.height - camera.y) * sy);
@@ -79,7 +96,7 @@ export function createIndirectLighting() {
       let image: HTMLCanvasElement | undefined;
       if (mode !== 'diffusion') {
         if (gpu === undefined) gpu = createRadianceRenderer() ?? null;
-        image = gpu?.paint(material.canvas, light, walls.canvas, mode === 'cascades', span);
+        image = gpu?.paint(material.canvas, light, walls.canvas, mode === 'cascades', span, geometry);
         if (image) { backend = 'gpu'; gpuUpdates++; }
       }
       if (!image) {
@@ -90,18 +107,18 @@ export function createIndirectLighting() {
         const elapsed = performance.now() - start;
         cpuMs = cpuMs * .7 + elapsed * .3;
       }
-      // Cache in world coordinates so intervening game frames can move the camera without repainting the light field.
-      cache ??= surface(width, height, backend === 'cpu');
-      cache.imageSmoothingEnabled = true;
-      cache.drawImage(image, 0, 0, width, height);
+      // Both backends keep their output until the next refresh. Use it directly and reproject from its world coordinates.
       refreshedAt = performance.now();
-      return field = { image: cache.canvas, view: camera };
+      return field = { image, view: camera };
     },
     diagnostics() {
       const timing = backend === 'gpu' ? gpu?.timing() : undefined;
       return { backend, fallback: backend === 'cpu' && mode !== 'diffusion', gpuSupported: !!timing?.supported, gpuMs: timing?.ms, gpuUpdates };
     },
-    reset() { field = undefined; previousFlashes = []; terrainSource = undefined; materialBase = undefined; },
+    reset() {
+      field = previousInput = terrainSource = materialBase = preparedView = undefined;
+      previousFlashes = []; preparedWalls = []; previousLights = '';
+    },
     dispose() { gpu?.dispose(); },
   };
 }
@@ -147,14 +164,24 @@ function makeDiffusion() {
     for (let pass = 0; pass < passes; pass++) {
       for (let i = 0; i < count; i++) {
         const index = i * 3;
-        for (let channel = 0; channel < 3; channel++) {
-          let spread = 0;
-          if (!occupied[i]) for (let side = 0; side < 4; side++) {
-            const n = neighbors[i * 4 + side];
-            if (n >= 0) spread += occupied[n] ? emission[n * 3 + channel] * .38 : source[n * 3 + channel];
-          }
-          target[index + channel] = occupied[i] ? 0 : emission[index + channel] * .13 + spread * .20;
+        if (occupied[i]) {
+          target[index] = target[index + 1] = target[index + 2] = 0;
+          continue;
         }
+        let red = 0, green = 0, blue = 0;
+        for (let side = 0; side < 4; side++) {
+          const n = neighbors[i * 4 + side];
+          if (n < 0) continue;
+          const solid = occupied[n];
+          const light = solid ? emission : source;
+          const scale = solid ? .38 : 1;
+          red += light[n * 3] * scale;
+          green += light[n * 3 + 1] * scale;
+          blue += light[n * 3 + 2] * scale;
+        }
+        target[index] = emission[index] * .13 + red * .20;
+        target[index + 1] = emission[index + 1] * .13 + green * .20;
+        target[index + 2] = emission[index + 2] * .13 + blue * .20;
       }
       [source, target] = [target, source];
     }

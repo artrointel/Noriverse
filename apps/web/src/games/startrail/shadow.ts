@@ -68,7 +68,7 @@ function lightOrigin(light: ShadowLight, point: Point) {
 }
 
 export function shadowProjections(point: Point, lights: readonly ShadowLight[], blockers: Box[], blocker?: Box): ShadowProjection[] {
-  let strongest: LightHit | undefined, second: LightHit | undefined;
+  const candidates: (LightHit & { origin: Point; range: number })[] = [];
   for (const light of lights) {
     const origin = lightOrigin(light, point);
     const dx = point.x - origin.x, dy = point.y - origin.y, distance = Math.hypot(dx, dy);
@@ -80,15 +80,18 @@ export function shadowProjections(point: Point, lights: readonly ShadowLight[], 
       const angle = Math.abs(Math.atan2(Math.sin(relative), Math.cos(relative)));
       weight *= Math.max(0, 1 - (angle / light.halfAngle) ** 2);
     }
-    if (weight < .035 || (second && weight <= second.weight) ||
-      !visibleSurface(origin, point, blockers, blocker, light.range)) continue;
-    const hit = { direction: { x: dx / distance, y: dy / distance }, distance, elevation: light.elevation, weight };
-    if (!strongest || weight > strongest.weight) { second = strongest; strongest = hit; }
-    else second = hit;
+    if (weight >= .035) candidates.push({ origin, range: light.range, direction: { x: dx / distance, y: dy / distance },
+      distance, elevation: light.elevation, weight });
   }
-  if (!strongest) return [contact];
-
-  const hits = second && second.weight >= strongest.weight * .2 ? [strongest, second] : [strongest];
+  candidates.sort((a, b) => b.weight - a.weight);
+  const hits: LightHit[] = [];
+  for (const light of candidates) {
+    if (hits.length && light.weight < hits[0].weight * .2) break;
+    if (!visibleSurface(light.origin, point, blockers, blocker, light.range)) continue;
+    hits.push(light);
+    if (hits.length === 2) break;
+  }
+  if (!hits.length) return [contact];
   const total = hits.reduce((sum, hit) => sum + hit.weight, 0);
   const contrast = Math.min(1, total * 2.6);
   return [{ ...contact, opacity: .32 - .16 * contrast }, ...hits.map(hit => ({
@@ -299,7 +302,7 @@ export function createSpriteShadows() {
     const size = spriteCellSize;
     const x = Math.floor(bounds[0] * size), y = Math.floor(bounds[1] * size);
     const w = Math.ceil((bounds[0] + bounds[2]) * size) - x, h = Math.ceil((bounds[1] + bounds[3]) * size) - y;
-    const pair = pairLayer ??= surface(w, h, true);
+    const pair = pairLayer ??= surface(w, h);
     if (pair.canvas.width < w) pair.canvas.width = w;
     if (pair.canvas.height < h) pair.canvas.height = h;
     pair.imageSmoothingEnabled = false;
@@ -323,7 +326,7 @@ export function createSpriteShadows() {
       return;
     }
 
-    const blend = pairBlendLayer ??= surface(w, h, true);
+    const blend = pairBlendLayer ??= surface(w, h);
     if (blend.canvas.width < w) blend.canvas.width = w;
     if (blend.canvas.height < h) blend.canvas.height = h;
     blend.clearRect(0, 0, w, h);
@@ -355,7 +358,7 @@ export function createSpriteShadows() {
       }
       let tint = fallback.get(frame);
       if (!tint) {
-        const mask = surface(size, size, true);
+        const mask = surface(size, size);
         mask.drawImage(draw.source, frame.x, frame.y, frame.w, frame.h, 0, 0, size, size);
         mask.globalCompositeOperation = 'source-in';
         mask.fillStyle = '#020916'; mask.fillRect(0, 0, size, size);
@@ -366,7 +369,7 @@ export function createSpriteShadows() {
         const { weight, anchorX, shear, bounds: [left, top, width, height] } = crossfade;
         const x = Math.floor(left * size), y = Math.floor(top * size);
         const w = Math.ceil((left + width) * size) - x, h = Math.ceil((top + height) * size) - y;
-        const layer = blendLayer ??= surface(w, h, true);
+        const layer = blendLayer ??= surface(w, h);
         if (layer.canvas.width < w) layer.canvas.width = Math.ceil(w / 32) * 32;
         if (layer.canvas.height < h) layer.canvas.height = Math.ceil(h / 32) * 32;
         layer.resetTransform();
@@ -394,7 +397,7 @@ export function createSpriteShadows() {
         pose: base.pose, attachment: { socket: base.socket, sprite } });
     },
     rectangle,
-    paint(target: CanvasRenderingContext2D, camera: Box, lights: readonly ShadowLight[], blockers: Box[], mode: ShadowMode, pixelStep: number) {
+    paint(target: CanvasRenderingContext2D, camera: Box, lights: readonly ShadowLight[], blockers: Box[], mode: ShadowMode) {
       const draws: ShadowDraw[] = [];
       const { width, height } = camera;
       const toView = (p: Point) => ({ x: p.x - camera.x, y: p.y - camera.y });
@@ -425,7 +428,7 @@ export function createSpriteShadows() {
       }
       casters.length = 0;
       if (!draws.length) return;
-      const layer = gpu?.paint(draws, target.canvas.width, target.canvas.height, camera, pixelStep);
+      const layer = gpu?.paint(draws, target.canvas.width, target.canvas.height, camera);
       if (layer) {
         target.save();
         target.imageSmoothingEnabled = true;

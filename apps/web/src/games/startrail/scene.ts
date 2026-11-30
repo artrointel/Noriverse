@@ -65,6 +65,7 @@ import type { BlockingStatus, Statuses } from './status.ts';
 import { gunArt, heldPose, supportPose } from './weapon-pose.ts';
 import { isHudPointer } from './reticle.ts';
 import { createSpriteShadows } from './shadow.ts';
+import { combineBlockers, indexBlockers } from './raycast-grid.ts';
 import type { ShadowMode } from './shadow.ts';
 import { pilotKeys } from './coop.ts';
 import type { CoopSceneLink, ExpeditionFrame, ExpeditionWorld, PilotFrame, PilotInput, VisualGear } from './coop.ts';
@@ -74,6 +75,7 @@ import { sceneText } from './labels.ts';
 import type { SceneMessage } from './labels.ts';
 
 const timestep = 1 / 60;
+const steeringAngles = [0, .67, -.67, 1.26, -1.26];
 const TAU = Math.PI * 2;
 const keys = ['W', 'A', 'S', 'D', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'E', 'R', 'F', 'ALT', 'Q', 'ONE', 'TWO', 'THREE', 'ESC', 'TAB', 'ENTER'] as const;
 type Keys = Record<typeof keys[number], Phaser.Input.Keyboard.Key>;
@@ -82,6 +84,7 @@ type Enemy = {
   body: Body; kind: EnemyKind; hp: number; aim: number; state: 'chase' | 'windup' | 'dash' | 'recover';
   stateUntil: number; hitUntil: number; attackAt: number; shotUntil?: number; lastArt?: ActorArt;
   statuses: Statuses; clock: number; medicSlow: number; reinforcement: boolean; waypoint?: Point; pursuing?: boolean;
+  target?: Victim; nextTargetCheck?: number;
 };
 type Ally = { body: Body; kind: ExplorerKind; hp: number; statuses: Statuses; invulnerableUntil: number; aim: number };
 type TrainingDummy = { body: Body; hp: number; statuses: Statuses };
@@ -214,6 +217,7 @@ export class OutpostScene extends Phaser.Scene {
   private readonly challengeFade = new LayerFade<InteractionChallenge>();
   private fadeWasVisible = false;
   private restartQueued = false;
+  private lastUpdateAt?: number;
   private get transitioning() { return this.fade.active || this.restartQueued; }
   private resident?: Resident;
   private completedStations = new Set<StageStation>();
@@ -402,7 +406,7 @@ export class OutpostScene extends Phaser.Scene {
         greenhouse: this.texture('debris-greenhouse'), salvage: this.texture('debris-salvage'), observation: this.texture('debris-observation'),
       } : undefined,
     }, this.shadows, this.indirectLighting, stage);
-    for (const box of obstacles) this.addBarrier(box);
+    this.addTerrainBarriers(obstacles);
     this.securityGate = this.addBarrier(gate);
     for (const point of crates) this.spawnProp('crate', point);
     for (const point of crystals) this.spawnProp('crystal', point);
@@ -438,6 +442,9 @@ export class OutpostScene extends Phaser.Scene {
   }
 
   private reset() {
+    this.lastUpdateAt = undefined;
+    this.closedWallGeometry = indexBlockers([...this.stage.obstacles, this.stage.gate]);
+    indexBlockers(this.stage.obstacles);
     this.indirectLighting.reset();
     this.props = []; this.enemies = []; this.traces = []; this.sparks = []; this.bullets = []; this.spentMetal = [];
     this.enemyFlow = new EnemyFlow(this.stage);
@@ -537,11 +544,26 @@ export class OutpostScene extends Phaser.Scene {
   }
 
   private addBarrier(box: Box) {
-    if (box.polygon) {
-      const { center, vertices } = box.polygon;
-      return this.matter.add.fromVertices(center.x, center.y, [vertices.map(p => ({ ...p }))], { isStatic: true, friction: .025 });
-    }
     return this.matter.add.rectangle(box.x + box.width / 2, box.y + box.height / 2, box.width, box.height, { isStatic: true, friction: .025 });
+  }
+
+  private addTerrainBarriers(boxes: readonly Box[]) {
+    const chunks = new Map<string, MatterJS.BodyType[]>();
+    const options = { isStatic: true, friction: .025 };
+    for (const box of boxes) {
+      if (!box.polygon) { this.addBarrier(box); continue; }
+      const { center, vertices } = box.polygon;
+      const part = this.matter.bodies.fromVertices(center.x, center.y, [vertices.map(point => ({ ...point }))], options);
+      if (part.parts.length !== 1) { this.matter.world.add(part); continue; }
+      const key = `${Math.floor(center.x / 144)},${Math.floor(center.y / 144)}`;
+      const parts = chunks.get(key);
+      if (parts) parts.push(part);
+      else chunks.set(key, [part]);
+    }
+    for (const parts of chunks.values()) {
+      // Matter still tests the original convex faces. The compound hull is used for the broadphase.
+      this.matter.world.add(parts.length === 1 ? parts[0] : this.matter.body.create({ ...options, parts }));
+    }
   }
 
   private makeBody(point: Point, mass: number, shape: Phaser.Types.Physics.Matter.MatterSetBodyConfig) {
@@ -586,9 +608,11 @@ export class OutpostScene extends Phaser.Scene {
 
   private get encounterPartySize() { return this.partner ? 2 : 1 + (this.ally && this.ally.hp > 0 ? companionCombatWeight : 0); }
 
-  private walls() { return this.securityGate ? [...this.stage.obstacles, this.stage.gate] : this.stage.obstacles; }
+  private closedWallGeometry: Box[] = [];
 
-  private blockerBoxes(): Box[] { return [...this.walls(), ...this.props.map(prop => boxFor(prop))]; }
+  private walls() { return this.securityGate ? this.closedWallGeometry : this.stage.obstacles; }
+
+  private blockerBoxes(): Box[] { return combineBlockers(this.walls(), this.props.map(prop => boxFor(prop))); }
 
   private get mapOpen() { return this.pilot === this.lead && this.mapMode === 'panel'; }
 
@@ -1199,23 +1223,30 @@ export class OutpostScene extends Phaser.Scene {
     }
   }
 
-  private enemyTarget(enemy: Enemy, blockers: Box[], aggro: number): Victim {
-    let best: Victim = this.pilot.body, limit = Infinity;
-    const options = [this.pilot.body, this.ally && this.ally.hp > 0 ? this.ally.body : undefined, this.support.turret, this.support.drone];
+  private enemyTarget(enemy: Enemy, blockers: Box[], aggro: number, options: readonly Victim[]): { target: Victim; sight?: boolean } {
+    const { body, target } = enemy;
+    if (options.length === 1) return { target: options[0] };
+    if (enemy.state === 'chase' && target && (enemy.nextTargetCheck ?? 0) > this.elapsed && options.includes(target)) {
+      const reach = distance(body, target);
+      if (reach > 150 && reach <= aggro) return { target };
+    }
+    let best: Victim = this.lead.body, bestSight: boolean | undefined, limit = Infinity;
     for (const target of options) {
-      if (!target) continue;
-      const from = enemy.body, reach = distance(from, target);
+      const reach = distance(body, target);
       if (reach > aggro) continue;
-      const sight = openPath(from, target, blockers);
       const device = 'kind' in target;
+      if (reach + (device ? 70 : 0) >= limit) continue;
+      const sight = openPath(body, target, blockers);
       if (device && !sight) continue;
       const score = reach + (device ? 70 : 0) + (sight ? 0 : 88);
-      if (score < limit) { best = target; limit = score; }
+      if (score < limit) { best = target; bestSight = sight; limit = score; }
     }
-    return best;
+    enemy.target = best;
+    enemy.nextTargetCheck = this.elapsed + .08;
+    return { target: best, sight: bestSight };
   }
 
-  private advanceEnemy(enemy: Enemy, blockers: Box[]) {
+  private advanceEnemy(enemy: Enemy, blockers: Box[], targets: readonly Victim[]) {
     const { body, kind } = enemy;
     const stats = balance[kind];
     enemy.hp = tickStatuses(enemy.statuses, this.elapsed, enemy.hp, stats.health);
@@ -1230,7 +1261,8 @@ export class OutpostScene extends Phaser.Scene {
     const time = enemy.clock;
     const aggroRange = this.aggroRange();
     const pursuitRange = aggroRange + (enemy.pursuing ? encounterRange.pursuitBuffer : 0);
-    const target = this.enemyTarget(enemy, blockers, pursuitRange);
+    const decision = this.enemyTarget(enemy, blockers, pursuitRange, targets);
+    const { target } = decision;
     const separation = distance(target, body);
     if (separation > pursuitRange && enemy.state === 'chase') {
       enemy.pursuing = false;
@@ -1240,7 +1272,7 @@ export class OutpostScene extends Phaser.Scene {
     if (separation <= aggroRange) enemy.pursuing = true;
     const range = ('kind' in target ? supportSpecs[target.kind].radius : balance.player.radius) + stats.radius;
     const heading = Math.atan2(target.y - body.y, target.x - body.x);
-    const sight = openPath(body, target, blockers);
+    const sight = decision.sight ?? openPath(body, target, blockers);
     const attack = kind in balance.attacks ? balance.attacks[kind as keyof typeof balance.attacks] : undefined;
     if (enemy.state === 'windup' && attack && time >= enemy.stateUntil) {
       if (attack.style === 'dash') {
@@ -1306,7 +1338,6 @@ export class OutpostScene extends Phaser.Scene {
       enemy.waypoint = flow?.waypoint(body, blockers, stats.radius);
     }
     const direction = enemy.waypoint && !retreat ? Math.atan2(enemy.waypoint.y - body.y, enemy.waypoint.x - body.x) : heading;
-    const steeringAngles = [0, .67, -.67, 1.26, -1.26];
     for (const turn of steeringAngles) {
       const angle = direction + (retreat ? Math.PI : 0) + turn;
       if (rayDistance(body, Math.cos(angle), Math.sin(angle), stats.radius + 11, blockers) < stats.radius + 9) continue;
@@ -1594,9 +1625,13 @@ export class OutpostScene extends Phaser.Scene {
     if (this.trainingDummy) this.trainingDummy.hp = tickStatuses(this.trainingDummy.statuses, this.elapsed, this.trainingDummy.hp, balance.player.health);
     this.rings = this.rings.filter(ring => (ring.life -= timestep) > 0);
     this.fallen = this.fallen.filter(enemy => this.elapsed - enemy.at < balance.fallen.duration);
+    const targets: Victim[] = [this.lead.body];
+    if (this.ally && this.ally.hp > 0) targets.push(this.ally.body);
+    if (turret) targets.push(turret);
+    if (drone) targets.push(drone);
     for (const enemy of [...this.enemies]) {
       if (this.finished() || this.transitioning) break;
-      this.advanceEnemy(enemy, blockers);
+      this.advanceEnemy(enemy, blockers, targets);
     }
     const before = { x: this.pilot.body.x, y: this.pilot.body.y };
     this.previousPositions.set(this.pilot.body, before);
@@ -1699,7 +1734,7 @@ export class OutpostScene extends Phaser.Scene {
       return { ...point, kind: prop.kind, bounds: boxFor(prop, point),
         health: prop.hp / balance.props[prop.kind].hp, hit: Math.max(0, prop.hitUntil - this.elapsed) };
     });
-    const blockers = [...this.walls(), ...props.map(prop => prop.bounds)];
+    const blockers = combineBlockers(this.walls(), props.map(prop => prop.bounds));
     const warnings: Warning[] = [];
     const actors: ActorArt[] = this.enemies.map(enemy => {
       const { body, aim, state } = enemy;
@@ -1831,8 +1866,8 @@ export class OutpostScene extends Phaser.Scene {
     }
     const linkedStation = selection?.kind === 'station' && stations.find(point => point.x === selection.point.x && point.y === selection.point.y);
     const frame: Frame = { ...world, ...world.guest, language: this.storyLanguage, player, allyKit: world.host, ally: { ...world.host.player, hp: world.host.hp },
-      blockers: [...stage.obstacles, ...(world.gateTravel > 0 || world.phase === 'evacuate' || world.phase === 'cleared' ? [] : [stage.gate]),
-        ...world.props.map(prop => prop.bounds)],
+      blockers: combineBlockers(world.gateTravel > 0 || world.phase === 'evacuate' || world.phase === 'cleared' ? stage.obstacles :
+        this.closedWallGeometry, world.props.map(prop => prop.bounds)),
       support: { ...gear, chargeRatio: kind => gear.charge[kind] },
       supplies: new Set(stage.caches.filter((_, i) => world.caches.includes(i))),
       completedStations: new Set(stations.filter((_, i) => world.mapStations.includes(i))),
@@ -1913,8 +1948,11 @@ export class OutpostScene extends Phaser.Scene {
     }
   }
 
-  update(_time: number, delta: number) {
-    const frameMs = Math.min(delta, 50);
+  update(time: number) {
+    // Phaser's FPS limiter carries the unused part of a frame into its next callback delta.
+    // Step the fixed simulation from real callback timestamps to avoid counting that time twice.
+    const frameMs = Math.min(50, Math.max(0, time - (this.lastUpdateAt ?? time)));
+    this.lastUpdateAt = time;
     const reduced = this.reducedMotion.matches;
     if (!this.live) return;
     if (!this.restartQueued) this.fade.advance(frameMs, reduced);
@@ -1944,7 +1982,7 @@ export class OutpostScene extends Phaser.Scene {
       if (map) this.toggleMap();
       this.applyCommands(this.readPressed());
     }
-    this.accumulator += Math.min(.05, delta / 1000);
+    this.accumulator += frameMs / 1000;
     while (this.accumulator >= timestep && !this.finished() && !this.transitioning) {
       this.simulate();
       this.accumulator -= timestep;

@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { loadGameFont } from './games/game-font.ts';
 import { OutpostScene } from './games/startrail/scene.ts';
 import { defaultPixelStep, maxPixelStep, screen } from './games/startrail/outpost.ts';
+import { startrailMaxFps } from './games/startrail/round.ts';
 import type { IndirectMode } from './games/startrail/gi.ts';
 import type { ShadowMode } from './games/startrail/shadow.ts';
 import { routeHref } from './platform/route-href.ts';
@@ -30,6 +31,7 @@ const game = new Phaser.Game({
   disableContextMenu: true,
   audio: { noAudio: true },
   scale: { mode: Phaser.Scale.NONE },
+  fps: { limit: startrailMaxFps, smoothStep: false },
   physics: { default: 'matter', matter: { gravity: { x: 0, y: 0 }, autoUpdate: false } },
   scene,
 });

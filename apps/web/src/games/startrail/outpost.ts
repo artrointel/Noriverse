@@ -1,6 +1,7 @@
 import { buildTerrainGeometry, insideTerrain } from './terrain.ts';
 import type { WallPolygon } from './terrain.ts';
 import { startrailPixels, startrailViewport } from './round.ts';
+import { rayBlockerGroup } from './raycast-grid.ts';
 
 export type Point = { x: number; y: number };
 export type Box = Point & { width: number; height: number; polygon?: WallPolygon };
@@ -145,11 +146,18 @@ export function onRay(origin: Point, heading: number, length: number): Point {
 }
 
 export function rayDistance(origin: Point, dx: number, dy: number, limit: number, boxes: readonly Box[],
-  edge: 'front' | 'back' = 'front', padding = 0) {
+  edge: 'front' | 'back' = 'front', padding = 0, exclude?: Box, farSide?: { distance: number }) {
   const ix = 1 / (dx || 1e-10);
   const iy = 1 / (dy || 1e-10);
+  const group = rayBlockerGroup(boxes);
+  const walls = group && Number.isFinite(limit) ?
+    group.grid(origin.x, origin.y, origin.x + dx * limit, origin.y + dy * limit, padding * 2 + 1e-6) : boxes;
+  const moving = walls === boxes ? undefined : group?.moving;
+  const count = walls.length + (moving?.length ?? 0);
   let nearest = limit, depth = limit;
-  for (const box of boxes) {
+  for (let index = 0; index < count; index++) {
+    const box = index < walls.length ? walls[index] : moving![index - walls.length];
+    if (box === exclude) continue;
     const margin = box.polygon ? padding * 2 : padding;
     const x1 = (box.x - origin.x - margin) * ix, x2 = (box.x + box.width - origin.x + margin) * ix;
     const y1 = (box.y - origin.y - margin) * iy, y2 = (box.y + box.height - origin.y + margin) * iy;
@@ -170,6 +178,7 @@ export function rayDistance(origin: Point, dx: number, dy: number, limit: number
       depth = Math.min(exit, limit);
     }
   }
+  if (farSide) farSide.distance = depth;
   return edge === 'back' ? depth : nearest;
 }
 

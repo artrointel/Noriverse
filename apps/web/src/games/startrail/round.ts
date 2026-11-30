@@ -4,6 +4,7 @@ import type { ExplorerKind } from './outpost.ts';
 
 export const startrailStages = ['1-1', '1-2', '1-3', '1-4'] as const;
 export const startrailViewport = { width: 480, height: 270 };
+export const startrailMaxFps = 60;
 export const startrailPixels = { initial: 2, max: 5 } as const;
 export type StartrailStage = typeof startrailStages[number];
 export type StartrailSettings = { explorer: ExplorerKind; companion: boolean };

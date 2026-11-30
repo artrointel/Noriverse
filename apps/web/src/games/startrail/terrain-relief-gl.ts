@@ -8,6 +8,7 @@ precision highp float;
 precision highp int;
 uniform sampler2D uNormals;
 uniform vec2 uStart;
+uniform vec2 uWindowOrigin;
 uniform vec2 uLight;
 uniform vec3 uCone;
 uniform vec3 uFalloff;
@@ -16,7 +17,7 @@ out vec4 result;
 
 void main() {
   vec2 position = uStart + vec2(gl_FragCoord.x, uRaster.y - gl_FragCoord.y);
-  vec4 packedNormal = texelFetch(uNormals, ivec2(position), 0);
+  vec4 packedNormal = texelFetch(uNormals, ivec2(position - uWindowOrigin), 0);
   vec2 delta = uLight - position * uRaster.x;
   float reach = length(delta);
   if (packedNormal.a == 0.0 || reach >= uFalloff.x) { result = vec4(0.0); return; }
@@ -43,35 +44,59 @@ export function createReliefShader(normals: ImageData, scale: number, contrast: 
     return;
   }
   const context = gl;
+  let uploaded: Box | undefined;
   function prepare() {
-    if (context.isContextLost() || Math.max(normals.width, normals.height) > context.getParameter(context.MAX_TEXTURE_SIZE)) return;
+    if (context.isContextLost()) return;
     const texture = context.createTexture();
     if (!texture) return;
     context.bindTexture(context.TEXTURE_2D, texture);
     context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MIN_FILTER, context.NEAREST);
     context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MAG_FILTER, context.NEAREST);
-    context.texImage2D(context.TEXTURE_2D, 0, context.RGBA8, normals.width, normals.height, 0,
-      context.RGBA, context.UNSIGNED_BYTE, normals.data);
-    if (context.getError() !== context.NO_ERROR) { context.deleteTexture(texture); return; }
     try {
       const { program, uniform } = linkWebGL2Program(context, fullscreenTriangle, fragment);
       context.useProgram(program);
       context.uniform1i(uniform('uNormals'), 0);
       const raster = uniform('uRaster');
       context.uniform3f(raster, 1 / scale, canvas.height, contrast);
-      return { texture, program, raster, start: uniform('uStart'), light: uniform('uLight'), cone: uniform('uCone'), falloff: uniform('uFalloff') };
+      return { texture, program, raster, start: uniform('uStart'), windowOrigin: uniform('uWindowOrigin'),
+        light: uniform('uLight'), cone: uniform('uCone'), falloff: uniform('uFalloff') };
     } catch {
       context.deleteTexture(texture);
     }
   }
   let resources = prepare();
   const lost = (event: Event) => { event.preventDefault(); resources = undefined; };
-  const restored = () => { resources = prepare(); };
+  const restored = () => { resources = prepare(); uploaded = undefined; };
   canvas.addEventListener('webglcontextlost', lost);
   canvas.addEventListener('webglcontextrestored', restored);
   return {
-    paint(bounds: Box, light: Light & { elevation?: number }, power: number, ax: number, ay: number, cone: number) {
+    paint(bounds: Box, view: Box, light: Light & { elevation?: number }, power: number, ax: number, ay: number, cone: number) {
       if (!resources || context.isContextLost()) return;
+      if (!uploaded || bounds.x < uploaded.x || bounds.y < uploaded.y ||
+        bounds.x + bounds.width > uploaded.x + uploaded.width || bounds.y + bounds.height > uploaded.y + uploaded.height) {
+        // Upload a padded camera window at the original texel density. Small camera moves reuse it.
+        const chunk = 256;
+        const x = Math.max(0, Math.floor((view.x * scale - 1) / chunk) * chunk);
+        const y = Math.max(0, Math.floor((view.y * scale - 1) / chunk) * chunk);
+        const width = Math.min(normals.width, Math.ceil(((view.x + view.width) * scale + 1) / chunk) * chunk) - x;
+        const height = Math.min(normals.height, Math.ceil(((view.y + view.height) * scale + 1) / chunk) * chunk) - y;
+        const maxTexture = context.getParameter(context.MAX_TEXTURE_SIZE);
+        if (width <= 0 || height <= 0 || width > maxTexture || height > maxTexture) return;
+        context.pixelStorei(context.UNPACK_ROW_LENGTH, normals.width);
+        context.pixelStorei(context.UNPACK_SKIP_PIXELS, x);
+        context.pixelStorei(context.UNPACK_SKIP_ROWS, y);
+        if (uploaded?.width === width && uploaded.height === height) {
+          context.texSubImage2D(context.TEXTURE_2D, 0, 0, 0, width, height, context.RGBA, context.UNSIGNED_BYTE, normals.data);
+        } else {
+          context.texImage2D(context.TEXTURE_2D, 0, context.RGBA8, width, height, 0, context.RGBA, context.UNSIGNED_BYTE, normals.data);
+        }
+        context.pixelStorei(context.UNPACK_ROW_LENGTH, 0);
+        context.pixelStorei(context.UNPACK_SKIP_PIXELS, 0);
+        context.pixelStorei(context.UNPACK_SKIP_ROWS, 0);
+        if (context.getError() !== context.NO_ERROR) { uploaded = undefined; return; }
+        context.uniform2f(resources.windowOrigin, x, y);
+        uploaded = { x, y, width, height };
+      }
       if (canvas.width < bounds.width) canvas.width = Math.ceil(bounds.width / 64) * 64;
       if (canvas.height < bounds.height) {
         canvas.height = Math.ceil(bounds.height / 64) * 64;

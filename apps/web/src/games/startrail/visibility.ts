@@ -1,4 +1,7 @@
 import { balance, rayDistance, screen, world } from './outpost.ts';
+import { visibilityRayBins } from './occlusion.ts';
+import { createFogRenderer, fogCell as cell, fogPattern } from './fog-gl.ts';
+import { blockersInRect, rayBlockerGroup, sameBlockers } from './raycast-grid.ts';
 import type { Box, Point } from './outpost.ts';
 import type { IndirectField } from './gi.ts';
 import { indirectSize } from './gi-gl.ts';
@@ -7,9 +10,7 @@ import type { TerrainRelief } from './terrain-material.ts';
 
 const TAU = Math.PI * 2;
 const { width, height } = screen;
-const cell = 2;
 const edgeSample = 2;
-const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 const opaqueBlack = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1 ? 0xff000000 : 0xff;
 
 export function surface(w: number, h: number, read = false) {
@@ -25,33 +26,55 @@ function angleOf(from: Point, x: number, y: number) {
   return (Math.atan2(y - from.y, x - from.x) + TAU) % TAU;
 }
 
-// Sample a world-aligned circle and the exact silhouettes of each blocker. Aim never changes these rays.
-function occlusionPath(origin: Point, range: number, boxes: Box[], edge: 'front' | 'back', wallLip = 0) {
-  const neighbors = boxes.filter(box =>
-    Math.hypot(Math.max(box.x - origin.x, origin.x - box.x - box.width, 0),
-      Math.max(box.y - origin.y, origin.y - box.y - box.height, 0)) < range,
-  );
-  const angles = Array.from({ length: 96 }, (_, i) => TAU * i / 96);
+function occluders(origin: Point, range: number, boxes: readonly Box[]) {
+  const area = { x: origin.x - range, y: origin.y - range, width: range * 2, height: range * 2 };
+  return blockersInRect(boxes, area).filter(box => {
+    const x = Math.max(box.x - origin.x, origin.x - box.x - box.width, 0);
+    const y = Math.max(box.y - origin.y, origin.y - box.y - box.height, 0);
+    return x * x + y * y < range * range;
+  });
+}
+
+// Include the fixed radial samples and the exact silhouettes of each nearby blocker.
+function occlusionPath(origin: Point, range: number, boxes: readonly Box[], edge: 'front' | 'back', wallLip = 0,
+  cone?: { heading: number; halfAngle: number; back: Path2D }, neighbors = occluders(origin, range, boxes)) {
+  const sweep = cone ? cone.halfAngle * 2 + .16 : TAU;
+  const start = cone ? cone.heading - sweep / 2 : 0;
+  const end = start + sweep;
+  const step = TAU / 96;
+  const angles: number[] = cone ? [start, end] : [];
+  for (let i = Math.ceil(start / step); i * step < end; i++) angles.push(i * step);
   const sampled = new Set<number>();
   for (const box of neighbors) {
     const corners = box.polygon?.vertices ?? [{ x: box.x, y: box.y }, { x: box.x + box.width, y: box.y },
       { x: box.x, y: box.y + box.height }, { x: box.x + box.width, y: box.y + box.height }];
     for (const point of corners) {
-      const angle = angleOf(origin, point.x, point.y);
+      const relative = (angleOf(origin, point.x, point.y) - start + TAU) % TAU;
+      if (relative > sweep + .00006) continue;
+      const angle = start + relative;
       if (sampled.has(angle)) continue;
       sampled.add(angle);
-      for (const offset of [-.00006, 0, .00006]) angles.push((angle + offset + TAU) % TAU);
+      for (const offset of [-.00006, 0, .00006]) {
+        const at = angle + offset;
+        if (!cone) angles.push((at + TAU) % TAU);
+        else if (at >= start && at <= end) angles.push(at);
+      }
     }
   }
   const path = new Path2D();
+  const candidates = visibilityRayBins(origin, neighbors);
+  const far = cone && { distance: range };
+  if (cone) { path.moveTo(origin.x, origin.y); cone.back.moveTo(origin.x, origin.y); }
   angles.sort((a, b) => a - b).forEach((angle, i) => {
     const dx = Math.cos(angle), dy = Math.sin(angle);
-    const hit = rayDistance(origin, dx, dy, range, neighbors, edge);
+    const hit = rayDistance(origin, dx, dy, range, candidates(angle), edge, 0, undefined, far);
     const radius = Math.min(range, hit + wallLip);
     const x = origin.x + dx * radius, y = origin.y + dy * radius;
-    if (i === 0) path.moveTo(x, y);
+    if (i === 0 && !cone) path.moveTo(x, y);
     else path.lineTo(x, y);
+    if (cone && far) cone.back.lineTo(origin.x + dx * far.distance, origin.y + dy * far.distance);
   });
+  cone?.back.closePath();
   path.closePath();
   return path;
 }
@@ -61,9 +84,13 @@ export type Light = { origin: Point; range: number; amount: number; color: strin
 export type FlashLight = { from: Point; to: Point; color: string; radius: number; amount: number; spread?: boolean;
   passes?: number; emitter?: Point; opensFog?: boolean; spill?: number; additive?: boolean; source?: object; intensityScale?: number };
 type Headlamp = { origin: Point; heading: number };
-type LightPath = { x: number; y: number; path: Path2D };
-type FlashPath = LightPath & { reach: number };
-type IndirectMask = { image: HTMLCanvasElement; width: number; height: number };
+type LightPath = { x: number; y: number; reach: number; path: Path2D; neighbors: Box[]; version: number };
+type FogSlice = { image: HTMLCanvasElement; top: number; columns: number; rows: number };
+type IndirectMask = FogSlice & { width: number; height: number; composed?: boolean };
+
+function drawMask(target: CanvasRenderingContext2D, mask: FogSlice, width: number, height: number) {
+  target.drawImage(mask.image, 0, mask.top, mask.columns, mask.rows, 0, 0, width, height);
+}
 
 function projectLights(ctx: CanvasRenderingContext2D, camera: Box) {
   ctx.scale(ctx.canvas.width / camera.width, ctx.canvas.height / camera.height);
@@ -71,81 +98,119 @@ function projectLights(ctx: CanvasRenderingContext2D, camera: Box) {
 }
 
 export function makeVisibility(drawGround: (ctx: CanvasRenderingContext2D, camera: Box) => void, terrainRelief: TerrainRelief, bounds: typeof world,
-  software: boolean) {
+  software: boolean, terrainScale: number) {
   const columns = bounds.width / cell;
   const rows = bounds.height / cell;
   const known = new Uint8Array(columns * rows);
-  const current = surface(width / cell + 1, height / cell + 1, true);
-  const fog = surface(1, 1, software);
-  const unknown = surface(1, 1, software);
+  const current = surface(width / cell + 1, height / cell + 1, software);
+  const fog = surface(1, 1);
+  const unknown = surface(1, 1);
   let fogPixels: ImageData, unknownPixels: ImageData;
   let fogAlpha: Uint32Array, unknownAlpha: Uint32Array;
-  let spanSamples: Int32Array, spanEnds: Int32Array;
+  let columnStarts: Int32Array;
   let samples = new Uint8Array(current.canvas.width * current.canvas.height);
-  let remembered = new Uint8Array(samples.length);
-  const lighting = surface(width, height, software);
-  const beam = surface(width, height, software);
+  let runEnds = new Uint32Array(samples.length);
+  let sampleVersion = 0, sampledVersion = -1, runVersion = -1;
+  let fogRenderer: ReturnType<typeof createFogRenderer> | null;
+  const lighting = software ? surface(320, 180) : surface(width, height);
+  const beam = surface(lighting.canvas.width, lighting.canvas.height);
   let incident: CanvasRenderingContext2D | undefined;
-  let incidentBeam: CanvasRenderingContext2D | undefined;
+  let beamSprite: HTMLCanvasElement | undefined;
   let bounce: CanvasRenderingContext2D | undefined;
   let key = '';
-  let blockerKey = '';
+  let blockerVersion = 0;
+  let previousWalls: readonly Box[] | undefined;
+  let previousMovers: readonly Box[] = [];
   let previousBoxes: Box[] | undefined;
   let ambientPath: Path2D;
   let ambientIncidentPath: Path2D | undefined;
   let headlampPath: Path2D;
-  let headlampKey = '';
   let headlampIncidentPath: Path2D;
   let headlampIncidentKey = '';
+  let headlampNeighbors: Box[] = [];
+  let headlampVersion = -1;
   let sightPath: Path2D;
+  let sightNeighbors: Box[] = [];
+  let sightAnchor: Point | undefined;
+  let sightVersion = -1, sightRevision = 0;
   let fogKey = '';
+  let previousLampPath: Path2D | undefined;
+  let previousRevealPaths: Path2D[] = [];
   let ditherKey = '';
   let hasRememberedGround = false;
-  let flarePaths = new WeakMap<Point, LightPath>();
-  let lightPaths = new WeakMap<Point, LightPath>();
-  let incidentLightPaths = new WeakMap<Point, LightPath>();
-  let flashPaths = new WeakMap<object, FlashPath>();
-  let indirectPaths = new WeakMap<object, FlashPath>();
+  const flarePaths = new WeakMap<Point, LightPath>();
+  const lightPaths = new WeakMap<Point, LightPath>();
+  const incidentLightPaths = new WeakMap<Point, LightPath>();
+  const flashPaths = new WeakMap<object, LightPath>();
+  const indirectPaths = new WeakMap<object, LightPath>();
   let flashMask: CanvasRenderingContext2D | undefined;
+  let gpuFlashMask: CanvasRenderingContext2D | undefined;
   let fogWithFlash: CanvasRenderingContext2D | undefined;
   let unknownWithFlash: CanvasRenderingContext2D | undefined;
 
   function refresh(origin: Point, boxes: Box[]) {
     if (boxes !== previousBoxes) {
       previousBoxes = boxes;
-      const geometry = boxes.map(box => `${box.x},${box.y},${box.width},${box.height}`).join(';');
-      if (geometry !== blockerKey) {
-        lightPaths = new WeakMap(); flarePaths = new WeakMap(); incidentLightPaths = new WeakMap();
-        flashPaths = new WeakMap(); indirectPaths = new WeakMap(); blockerKey = geometry;
+      const group = rayBlockerGroup(boxes);
+      const walls = group?.walls;
+      const movers = group?.moving ?? boxes;
+      if (walls !== previousWalls || !sameBlockers(movers, previousMovers)) {
+        previousWalls = walls;
+        previousMovers = movers;
+        blockerVersion++;
       }
     }
-    const signature = `${origin.x},${origin.y}:${blockerKey}`;
-    if (signature !== key) {
-      ambientPath = occlusionPath(origin, 39, boxes, 'back');
-      ambientIncidentPath = undefined;
-      sightPath = occlusionPath(origin, balance.sight.range, boxes, 'front', balance.sight.wallSurface);
-      key = signature;
+    const moved = sightAnchor?.x !== origin.x || sightAnchor.y !== origin.y;
+    if (moved || sightVersion !== blockerVersion) {
+      const near = occluders(origin, balance.sight.range, boxes);
+      if (moved || !sameBlockers(near, sightNeighbors)) {
+        sightAnchor = origin;
+        sightNeighbors = near;
+        ambientPath = occlusionPath(origin, 39, near, 'back');
+        ambientIncidentPath = undefined;
+        sightPath = occlusionPath(origin, balance.sight.range, near, 'front', balance.sight.wallSurface, undefined, near);
+        key = String(++sightRevision);
+      }
+      sightVersion = blockerVersion;
     }
     return key;
   }
 
   function pathFor(light: Light, boxes: Box[], pass: 'direct' | 'vision' | 'incident' = 'direct') {
     const cache = pass === 'vision' ? flarePaths : pass === 'incident' ? incidentLightPaths : lightPaths;
-    let sample = cache.get(light.origin);
-    if (!sample || Math.abs(light.origin.x - sample.x) > 1 || Math.abs(light.origin.y - sample.y) > 1) {
-      const wallDepth = pass === 'vision' ? balance.sight.wallSurface : pass === 'incident' ? balance.indirect.wallDepth : 0;
-      sample = { x: light.origin.x, y: light.origin.y,
-        path: occlusionPath(light.origin, light.range, boxes, pass === 'direct' ? 'back' : 'front', wallDepth) };
-      cache.set(light.origin, sample);
-    }
-    return sample.path;
+    const wallDepth = pass === 'vision' ? balance.sight.wallSurface : pass === 'incident' ? balance.indirect.wallDepth : 0;
+    return cachedPath(cache, light.origin, light.origin, light.range, boxes, pass === 'direct' ? 'back' : 'front', wallDepth, 1);
   }
 
-  function headlampSurface(lamp: Point, boxes: Box[]) {
-    const key = `${lamp.x},${lamp.y}:${blockerKey}`;
-    if (key !== headlampIncidentKey) {
-      headlampIncidentPath = occlusionPath(lamp, balance.beam.range, boxes, 'front', balance.indirect.wallDepth);
-      headlampIncidentKey = key;
+  function cachedPath<K extends object>(cache: WeakMap<K, LightPath>, id: K, origin: Point, reach: number, boxes: Box[],
+    edge: 'front' | 'back', wallDepth: number, tolerance = 0) {
+    const sample = cache.get(id);
+    const moved = !sample || sample.reach !== reach ||
+      Math.abs(origin.x - sample.x) > tolerance || Math.abs(origin.y - sample.y) > tolerance;
+    if (!moved && sample.version === blockerVersion) return sample.path;
+    const near = occluders(moved ? origin : sample, reach, boxes);
+    if (!moved && sameBlockers(near, sample.neighbors)) {
+      sample.version = blockerVersion;
+      return sample.path;
+    }
+    const neighbors = moved ? near : occluders(origin, reach, boxes);
+    const path = occlusionPath(origin, reach, neighbors, edge, wallDepth, undefined, neighbors);
+    cache.set(id, { x: origin.x, y: origin.y, reach, path, neighbors, version: blockerVersion });
+    return path;
+  }
+
+  function headlampSurface(lamp: Point, heading: number, boxes: Box[]) {
+    const key = `${lamp.x},${lamp.y},${heading}`;
+    if (key !== headlampIncidentKey || headlampVersion !== blockerVersion) {
+      const near = occluders(lamp, balance.beam.range, boxes);
+      if (key !== headlampIncidentKey || !sameBlockers(near, headlampNeighbors)) {
+        headlampPath = new Path2D();
+        headlampIncidentPath = occlusionPath(lamp, balance.beam.range, boxes, 'front', balance.indirect.wallDepth,
+          { heading, halfAngle: balance.beam.halfAngle, back: headlampPath }, near);
+        headlampNeighbors = near;
+        headlampIncidentKey = key;
+      }
+      headlampVersion = blockerVersion;
     }
     return headlampIncidentPath;
   }
@@ -164,13 +229,8 @@ export function makeVisibility(drawGround: (ctx: CanvasRenderingContext2D, camer
         const source = flash.source ?? flash;
         const { x, y } = flash.emitter;
         const reach = Math.max(Math.hypot(flash.to.x - x, flash.to.y - y), 40) + light.radius;
-        let cached = paths.get(source);
-        if (!cached || cached.reach !== reach || cached.x !== x || cached.y !== y) {
-          cached = { x, y, reach, path: occlusionPath(flash.emitter, reach, boxes,
-            wide || flash.opensFog ? 'front' : 'back', wide ? wallDepth : flash.opensFog ? 2 : 0) };
-          paths.set(source, cached);
-        }
-        ctx.clip(cached.path);
+        ctx.clip(cachedPath(paths, source, flash.emitter, reach, boxes, wide || flash.opensFog ? 'front' : 'back',
+          wide ? wallDepth : flash.opensFog ? 2 : 0));
       }
       for (let i = 0; i < (flash.passes ?? 1); i++) transientLight(ctx, light, wide);
       ctx.restore();
@@ -196,7 +256,7 @@ export function makeVisibility(drawGround: (ctx: CanvasRenderingContext2D, camer
       incident.restore();
     }
     lighting.globalCompositeOperation = 'source-over';
-    lighting.fillStyle = '#454f66'; lighting.fillRect(0, 0, width, height);
+    lighting.fillStyle = '#454f66'; lighting.fillRect(0, 0, lighting.canvas.width, lighting.canvas.height);
     lighting.globalCompositeOperation = 'lighter';
     lighting.save(); projectLights(lighting, camera);
     lighting.globalAlpha = directStrength;
@@ -205,23 +265,11 @@ export function makeVisibility(drawGround: (ctx: CanvasRenderingContext2D, camer
     lighting.restore();
 
     if (flashlightOn) {
-      const nextKey = `${lamp.x},${lamp.y}:${blockerKey}`;
-      if (nextKey !== headlampKey) {
-        headlampPath = occlusionPath(lamp, balance.beam.range, boxes, 'back');
-        headlampKey = nextKey;
-      }
-      paintHeadlamp(beam, lamp, heading, camera, headlampPath);
-      lighting.save();
-      lighting.globalAlpha = directStrength;
-      lighting.drawImage(beam.canvas, 0, 0);
-      lighting.restore();
+      const incidentPath = headlampSurface(lamp, heading, boxes);
+      beamSprite ??= makeBeamSprite();
+      paintHeadlamp(lighting, beamSprite, lamp, heading, camera, headlampPath, directStrength);
       if (captureIncident && incident) {
-        incidentBeam ??= surface(indirectSize.width, indirectSize.height, true);
-        paintHeadlamp(incidentBeam, lamp, heading, camera, headlampPath, headlampSurface(lamp, boxes));
-        incident.save();
-        incident.globalAlpha = exposure;
-        incident.drawImage(incidentBeam.canvas, 0, 0);
-        incident.restore();
+        paintHeadlamp(incident, beamSprite, lamp, heading, camera, headlampPath, exposure, incidentPath);
       }
     }
     paintPeripheralShade(beam, origin, heading, camera, flashlightOn ? directStrength : 0);
@@ -249,7 +297,7 @@ export function makeVisibility(drawGround: (ctx: CanvasRenderingContext2D, camer
     }
     ctx.globalAlpha *= directStrength;
     if (directStrength && flashes.some(flash => flash.spill)) {
-      beam.clearRect(0, 0, width, height);
+      beam.clearRect(0, 0, beam.canvas.width, beam.canvas.height);
       beam.save(); projectLights(beam, camera);
       beam.globalCompositeOperation = 'lighter';
       paintFlashes(beam, flashes, boxes, 'spill');
@@ -258,86 +306,102 @@ export function makeVisibility(drawGround: (ctx: CanvasRenderingContext2D, camer
     }
     if (directStrength && flashes.some(flash => flash.additive)) {
       // Preserve the muzzle's contribution after the 8-bit light map saturates under the headlamp.
-      beam.clearRect(0, 0, width, height);
-      beam.save(); projectLights(beam, camera);
-      beam.globalCompositeOperation = 'lighter';
-      paintFlashes(beam, flashes, boxes, 'emission');
-      beam.restore();
-      ctx.globalCompositeOperation = 'lighter'; ctx.drawImage(beam.canvas, 0, 0, camera.width, camera.height);
+      ctx.translate(-camera.x, -camera.y);
+      ctx.globalCompositeOperation = 'lighter';
+      paintFlashes(ctx, flashes, boxes, 'emission');
     }
     ctx.restore();
     return captureIncident ? incident?.canvas : undefined;
   }
 
   function coverUnseen(ctx: CanvasRenderingContext2D, origin: Point, camera: Box, boxes: Box[], lights: Light[], pulses: readonly FlashLight[],
-    display: Pick<HTMLCanvasElement, 'width' | 'height'>, pixelStep: number, maskIndirect = false, lamp?: Headlamp) {
+    display: Pick<HTMLCanvasElement, 'width' | 'height'>, pixelStep: number, indirect?: IndirectField, lamp?: Headlamp) {
     const viewColumns = Math.ceil(camera.width / cell) + 1, viewRows = Math.ceil(camera.height / cell) + 1;
     const rgbaStride = viewColumns * 4;
     if (current.canvas.width !== viewColumns || current.canvas.height !== viewRows) {
       current.canvas.width = viewColumns;
       current.canvas.height = viewRows;
-      samples = new Uint8Array(viewColumns * viewRows);
-      remembered = new Uint8Array(samples.length);
       fogKey = '';
     }
     const { width: canvasWidth, height: canvasHeight } = display;
     const gridWidth = Math.ceil(canvasWidth / pixelStep), gridHeight = Math.ceil(canvasHeight / pixelStep);
-    if (!spanSamples || fog.canvas.width !== gridWidth || fog.canvas.height !== gridHeight) {
-      for (const { canvas } of [fog, unknown]) { canvas.width = gridWidth; canvas.height = gridHeight; }
-      fogPixels = fog.createImageData(gridWidth, gridHeight);
-      unknownPixels = unknown.createImageData(gridWidth, gridHeight);
-      fogAlpha = new Uint32Array(fogPixels.data.buffer);
-      unknownAlpha = new Uint32Array(unknownPixels.data.buffer);
-      spanSamples = new Int32Array(gridWidth);
-      spanEnds = new Int32Array(gridWidth);
-      ditherKey = '';
+    if (flashMask && (flashMask.canvas.width !== gridWidth || flashMask.canvas.height !== gridHeight)) {
       flashMask = fogWithFlash = unknownWithFlash = undefined;
     }
     const offsetX = Math.floor(camera.x / cell), offsetY = Math.floor(camera.y / cell);
     const x0 = offsetX * cell, y0 = offsetY * cell;
-    const reveals = lights.filter(light => light.reveals);
-    const beamKey = lamp ? `${lamp.origin.x},${lamp.origin.y},${Math.round(lamp.heading * 160)}` : '';
-    const nextKey = `${refresh(origin, boxes)}|${offsetX},${offsetY}|${reveals.map(light =>
-      `${Math.round(light.origin.x / cell)},${Math.round(light.origin.y / cell)}`).join(';')}|${beamKey}`;
+    const nextKey = `${refresh(origin, boxes)}|${offsetX},${offsetY}`;
+    const revealPaths = lights.filter(light => light.reveals).map(light => pathFor(light, boxes, 'vision'));
+    const lampPath = lamp && headlampSurface(lamp.origin, lamp.heading, boxes);
     const { range, feather, visibleLight, rememberedLight } = balance.sight;
     const memoryLight = .27 * rememberedLight / visibleLight;
-    if (nextKey !== fogKey) {
+    if (nextKey !== fogKey || lampPath !== previousLampPath || revealPaths.length !== previousRevealPaths.length ||
+      revealPaths.some((path, i) => path !== previousRevealPaths[i])) {
       current.clearRect(0, 0, viewColumns, viewRows);
       current.save(); current.scale(1 / cell, 1 / cell); current.translate(-x0, -y0);
       current.fillStyle = '#fff'; current.fill(sightPath);
       current.fillStyle = '#f00';
-      for (const light of reveals) {
-        current.fill(pathFor(light, boxes, 'vision'));
-      }
-      if (lamp) {
+      for (const path of revealPaths) current.fill(path);
+      if (lamp && lampPath) {
         const { x, y } = lamp.origin;
         const { range, halfAngle } = balance.beam;
         const glow = current.createRadialGradient(x, y, range * .6, x, y, range);
         glow.addColorStop(0, '#f00'); glow.addColorStop(1, '#f000');
-        current.save(); current.clip(headlampSurface(lamp.origin, boxes)); current.fillStyle = glow;
+        current.save(); current.clip(lampPath); current.fillStyle = glow;
         current.beginPath(); current.moveTo(x, y);
         current.arc(x, y, range, lamp.heading - halfAngle, lamp.heading + halfAngle);
         current.closePath(); current.fill(); current.restore();
       }
       current.restore();
+      sampleVersion++;
+      fogKey = nextKey;
+      previousLampPath = lampPath;
+      previousRevealPaths = revealPaths;
+    }
+    const dotWidth = camera.width * pixelStep / canvasWidth, dotHeight = camera.height * pixelStep / canvasHeight;
+    const maskWidth = gridWidth * dotWidth, maskHeight = gridHeight * dotHeight;
+    if (fogRenderer === undefined) fogRenderer = createFogRenderer(known, columns, rows, terrainScale, drawGround) ?? null;
+    if (fogRenderer && pulses.length) {
+      const w = Math.ceil(camera.width / cell), h = Math.ceil(camera.height / cell);
+      if (gpuFlashMask?.canvas.width !== w || gpuFlashMask.canvas.height !== h) gpuFlashMask = surface(w, h);
+      paintPulseMask(gpuFlashMask);
+    }
+    const atlas = fogRenderer?.paint({ rays: current.canvas, version: sampleVersion, cellOrigin: { x: offsetX, y: offsetY },
+      observer: origin, camera, display: { x: canvasWidth / pixelStep, y: canvasHeight / pixelStep },
+      pulse: pulses.length ? gpuFlashMask?.canvas : undefined, indirect });
+    if (atlas) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(atlas, 0, 0, gridWidth, gridHeight, 0, 0, maskWidth, maskHeight);
+      ctx.restore();
+      if (indirect) return { image: atlas, top: gridHeight, columns: gridWidth, rows: gridHeight,
+        width: maskWidth, height: maskHeight, composed: true };
+      return;
+    }
+    if (sampledVersion !== sampleVersion) {
+      if (samples.length !== viewColumns * viewRows) {
+        samples = new Uint8Array(viewColumns * viewRows);
+        runEnds = new Uint32Array(samples.length);
+      }
       const rays = current.getImageData(0, 0, viewColumns, viewRows).data;
       hasRememberedGround = false;
       const innerRangeSquared = (range - feather) ** 2;
       for (let y = 0; y < viewRows; y++) {
         const dy = (y + offsetY) * cell + 1 - origin.y;
         const dySquared = dy * dy;
+        const row = y * viewColumns;
         for (let x = 0; x < viewColumns; x++) {
-          const sample = y * viewColumns + x;
+          const sample = row + x;
           const index = sample * 4;
           const alpha = index + 3;
           const wx = x + offsetX, wy = y + offsetY;
           if (wx < 0 || wx >= columns || wy < 0 || wy >= rows) {
-            samples[sample] = remembered[sample] = 0;
+            samples[sample] = 0;
             continue;
           }
           const worldIndex = wy * columns + wx;
           const dx = wx * cell + 1 - origin.x;
-          const threshold = (bayer[(wy & 3) * 4 + (wx & 3)] + .5) / 16;
+          const threshold = (fogPattern[(wy & 3) * 4 + (wx & 3)] + .5) / 16;
           const center = rays[alpha];
           let visibility = 0;
           if (center) {
@@ -352,85 +416,104 @@ export function makeVisibility(drawGround: (ctx: CanvasRenderingContext2D, camer
             visibility = Math.max(edgeCoverage * falloff, flare);
           }
           if (visibility > threshold) known[worldIndex] = 1;
-          remembered[sample] = known[worldIndex];
-          samples[sample] = Math.round(Math.max(0, Math.min(1, visibility)) * 16);
-          if (remembered[sample] && samples[sample] < 16) hasRememberedGround = true;
+          const coverage = Math.round(Math.max(0, Math.min(1, visibility)) * 16);
+          const explored = Number(known[worldIndex] !== 0);
+          samples[sample] = coverage | explored << 5;
+          if (explored && coverage < 16) hasRememberedGround = true;
         }
       }
-      fogKey = nextKey;
+      sampledVersion = sampleVersion;
       ditherKey = '';
+      fogRenderer?.syncCpuHistory();
     }
-    const dotWidth = camera.width * pixelStep / canvasWidth, dotHeight = camera.height * pixelStep / canvasHeight;
     const nextDither = `${camera.x},${camera.y},${dotWidth},${dotHeight},${pixelStep},${canvasWidth},${canvasHeight}`;
     if (nextDither !== ditherKey) {
-      // Sample the center of each output block, including any clipped block at the right or bottom edge.
-      let spans = 0;
-      for (let x = 0; x < gridWidth; x++) {
-        const sample = Math.floor((camera.x + Math.min(x + .5, (canvasWidth / pixelStep + x) / 2) * dotWidth) / cell) - offsetX;
-        if (spans === 0 || sample !== spanSamples[spans - 1]) spanSamples[spans++] = sample;
-        spanEnds[spans - 1] = x + 1;
+      if (!columnStarts || fog.canvas.width !== gridWidth || fog.canvas.height !== gridHeight || columnStarts.length !== viewColumns + 1) {
+        for (const { canvas } of [fog, unknown]) { canvas.width = gridWidth; canvas.height = gridHeight; }
+        fogPixels = fog.createImageData(gridWidth, gridHeight);
+        unknownPixels = unknown.createImageData(gridWidth, gridHeight);
+        fogAlpha = new Uint32Array(fogPixels.data.buffer);
+        unknownAlpha = new Uint32Array(unknownPixels.data.buffer);
+        columnStarts = new Int32Array(viewColumns + 1);
       }
+      if (runVersion !== sampleVersion) {
+        // Several display rows can sample the same world row. Find its equal-coverage runs once.
+        for (let y = 0; y < viewRows; y++) {
+          const row = y * viewColumns;
+          for (let end = viewColumns, x = viewColumns - 1; x >= 0; x--) {
+            if (x + 1 < viewColumns && samples[row + x] !== samples[row + x + 1]) end = x + 1;
+            runEnds[row + x] = end;
+          }
+        }
+        runVersion = sampleVersion;
+      }
+      // Sample the center of each output block, including any clipped block at the right or bottom edge.
+      columnStarts.fill(gridWidth);
+      for (let x = gridWidth - 1; x >= 0; x--) {
+        const column = Math.floor((camera.x + Math.min(x + .5, (canvasWidth / pixelStep + x) / 2) * dotWidth) / cell) - offsetX;
+        columnStarts[column] = x;
+      }
+      for (let x = viewColumns - 1; x >= 0; x--) columnStarts[x] = Math.min(columnStarts[x], columnStarts[x + 1]);
       for (let y = 0; y < gridHeight; y++) {
         const worldY = camera.y + Math.min(y + .5, (canvasHeight / pixelStep + y) / 2) * dotHeight;
         const row = (Math.floor(worldY / cell) - offsetY) * viewColumns;
         const patternRow = (y & 3) * 4;
         const pixelRow = y * gridWidth;
-        let from = 0;
-        for (let span = 0; span < spans;) {
-          const sample = row + spanSamples[span];
-          const coverage = samples[sample], explored = remembered[sample];
-          // Open and black areas normally cover most of each row. Fill whole runs and dither only the edges.
-          let end = spanEnds[span++];
-          while (span < spans) {
-            const next = row + spanSamples[span];
-            if (samples[next] !== coverage || remembered[next] !== explored) break;
-            end = spanEnds[span++];
-          }
+        for (let x = 0; x < viewColumns;) {
+          const sample = row + x;
+          const coverage = samples[sample] & 31, explored = samples[sample] & 32;
+          const from = columnStarts[x];
+          x = runEnds[sample];
+          const end = columnStarts[x];
+          if (end === from) continue;
           if (coverage === 0 || coverage === 16) {
             const alpha = coverage === 0 ? opaqueBlack : 0;
             fogAlpha.fill(alpha, pixelRow + from, pixelRow + end);
             if (hasRememberedGround) unknownAlpha.fill(explored ? 0 : alpha, pixelRow + from, pixelRow + end);
           } else {
             for (let x = from; x < end; x++) {
-              const alpha = coverage <= bayer[patternRow + (x & 3)] ? opaqueBlack : 0;
+              const alpha = coverage <= fogPattern[patternRow + (x & 3)] ? opaqueBlack : 0;
               fogAlpha[pixelRow + x] = alpha;
               if (hasRememberedGround) unknownAlpha[pixelRow + x] = explored ? 0 : alpha;
             }
           }
-          from = end;
         }
       }
       fog.putImageData(fogPixels, 0, 0);
       if (hasRememberedGround) unknown.putImageData(unknownPixels, 0, 0);
       ditherKey = nextDither;
     }
-    if (pulses.length) {
-      flashMask ??= surface(gridWidth, gridHeight, software);
-      flashMask.clearRect(0, 0, gridWidth, gridHeight);
-      flashMask.save(); flashMask.scale(1 / dotWidth, 1 / dotHeight); flashMask.translate(-camera.x, -camera.y);
-      flashMask.globalCompositeOperation = 'lighter';
-      paintFlashes(flashMask, pulses, boxes, maskIndirect ? 'bounce' : 'surface');
-      flashMask.restore();
+    function paintPulseMask(mask: CanvasRenderingContext2D, targetWidth = camera.width, targetHeight = camera.height) {
+      mask.clearRect(0, 0, mask.canvas.width, mask.canvas.height);
+      mask.save(); mask.scale(mask.canvas.width / targetWidth, mask.canvas.height / targetHeight);
+      mask.translate(-camera.x, -camera.y);
+      mask.globalCompositeOperation = 'lighter';
+      paintFlashes(mask, pulses, boxes, indirect ? 'bounce' : 'surface');
+      mask.restore();
     }
-    function frameMask(mask: CanvasRenderingContext2D) {
-      if (!pulses.length || !flashMask) return mask.canvas;
+    if (pulses.length) {
+      flashMask ??= surface(gridWidth, gridHeight);
+      paintPulseMask(flashMask, maskWidth, maskHeight);
+    }
+    function frameMask(unexplored: boolean): FogSlice {
+      const mask = { image: unexplored ? unknown.canvas : fog.canvas, top: 0, columns: gridWidth, rows: gridHeight };
+      if (!pulses.length || !flashMask) return mask;
       // A pulse only exposes the current frame and never changes the exploration grid.
-      const result = mask === fog ? fogWithFlash ??= surface(gridWidth, gridHeight, software) : unknownWithFlash ??= surface(gridWidth, gridHeight, software);
+      const result = unexplored ? unknownWithFlash ??= surface(gridWidth, gridHeight) : fogWithFlash ??= surface(gridWidth, gridHeight);
       result.clearRect(0, 0, gridWidth, gridHeight);
       result.globalCompositeOperation = 'source-over';
-      result.drawImage(mask.canvas, 0, 0);
+      drawMask(result, mask, gridWidth, gridHeight);
       result.globalCompositeOperation = 'destination-out';
       result.drawImage(flashMask.canvas, 0, 0);
-      return result.canvas;
+      return { ...mask, image: result.canvas, top: 0 };
     }
-    const maskWidth = gridWidth * dotWidth, maskHeight = gridHeight * dotHeight;
-    const fogImage = frameMask(fog);
+    const fogImage = frameMask(false);
     ctx.save();
     if (hasRememberedGround) {
       // Use the coarse grid only as a mask. Previously explored surfaces retain the same terrain detail.
       ctx.imageSmoothingEnabled = false;
       ctx.globalCompositeOperation = 'destination-out';
-      ctx.drawImage(fogImage, 0, 0, maskWidth, maskHeight);
+      drawMask(ctx, fogImage, maskWidth, maskHeight);
       ctx.globalCompositeOperation = 'destination-over';
       ctx.globalAlpha = memoryLight;
       drawGround(ctx, camera);
@@ -439,14 +522,21 @@ export function makeVisibility(drawGround: (ctx: CanvasRenderingContext2D, camer
     }
     ctx.globalCompositeOperation = 'source-over';
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(hasRememberedGround ? frameMask(unknown) : fogImage, 0, 0, maskWidth, maskHeight);
+    drawMask(ctx, hasRememberedGround ? frameMask(true) : fogImage, maskWidth, maskHeight);
     ctx.restore();
-    if (maskIndirect) return { image: fogImage, width: maskWidth, height: maskHeight };
+    if (indirect) return { ...fogImage, width: maskWidth, height: maskHeight };
   }
 
   function addIndirect(ctx: CanvasRenderingContext2D, camera: Box, radiance: IndirectField, mask: IndirectMask, strength: number) {
-    const { width: gridWidth, height: gridHeight } = mask.image;
-    if (bounce?.canvas.width !== gridWidth || bounce.canvas.height !== gridHeight) bounce = surface(gridWidth, gridHeight, software);
+    if (mask.composed) {
+      ctx.save(); ctx.imageSmoothingEnabled = false;
+      ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = strength;
+      drawMask(ctx, mask, mask.width, mask.height);
+      ctx.restore();
+      return;
+    }
+    const { columns: gridWidth, rows: gridHeight } = mask;
+    if (bounce?.canvas.width !== gridWidth || bounce.canvas.height !== gridHeight) bounce = surface(gridWidth, gridHeight);
     bounce.save();
     bounce.clearRect(0, 0, gridWidth, gridHeight);
     bounce.globalCompositeOperation = 'source-over';
@@ -456,7 +546,7 @@ export function makeVisibility(drawGround: (ctx: CanvasRenderingContext2D, camer
     bounce.drawImage(radiance.image, view.x - camera.x, view.y - camera.y, view.width, view.height);
     bounce.resetTransform();
     bounce.globalCompositeOperation = 'destination-out';
-    bounce.drawImage(mask.image, 0, 0);
+    drawMask(bounce, mask, gridWidth, gridHeight);
     bounce.restore();
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -468,10 +558,10 @@ export function makeVisibility(drawGround: (ctx: CanvasRenderingContext2D, camer
 
   function wasSeen(point: Point) {
     const x = Math.floor(point.x / cell), y = Math.floor(point.y / cell);
-    return x >= 0 && x < columns && y >= 0 && y < rows && known[y * columns + x] === 1;
+    return x >= 0 && x < columns && y >= 0 && y < rows && known[y * columns + x] !== 0;
   }
 
-  return { lightScene, coverUnseen, addIndirect, wasSeen };
+  return { lightScene, coverUnseen, addIndirect, wasSeen, dispose: () => fogRenderer?.dispose() };
 }
 
 export function visibleSurface(origin: Point, point: Point, boxes: Box[], ownBody?: Box, maxRange: number = balance.sight.range) {
@@ -479,7 +569,7 @@ export function visibleSurface(origin: Point, point: Point, boxes: Box[], ownBod
   const range = Math.hypot(dx, dy);
   if (range < 1) return true;
   if (range >= maxRange) return false;
-  return rayDistance(origin, dx / range, dy / range, range, ownBody ? boxes.filter(box => box !== ownBody) : boxes) >= range - .1;
+  return rayDistance(origin, dx / range, dy / range, range, boxes, 'front', 0, ownBody) >= range - .1;
 }
 
 export function flashlightLevel(origin: Point, heading: number, point: Point) {
@@ -500,30 +590,39 @@ export function peripheralLight(origin: Point, heading: number, point: Point, fl
   return 1 - angularShade * distanceShade * peripheralDarkness;
 }
 
-function paintHeadlamp(ctx: CanvasRenderingContext2D, origin: Point, heading: number, camera: Box, clip: Path2D, wallSurface?: Path2D) {
-  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-  ctx.save(); projectLights(ctx, camera); ctx.clip(clip);
-  if (wallSurface) ctx.clip(wallSurface);
+function makeBeamSprite() {
+  const r = balance.beam.range, size = Math.ceil(r * 2), offset = size / 2;
+  const ctx = surface(size, size);
   const spread = balance.beam.halfAngle / Math.PI;
-  const cone = ctx.createConicGradient(heading - balance.beam.halfAngle, origin.x, origin.y);
+  const cone = ctx.createConicGradient(-balance.beam.halfAngle, offset, offset);
   for (const [fraction, opacity] of [[0, 0], [.13, .22], [.3, .66], [.5, .98], [.7, .66], [.87, .22], [1, 0]]) {
     cone.addColorStop(fraction * spread, `rgba(248,239,214,${opacity * balance.beam.intensity})`);
   }
   cone.addColorStop(1, 'rgba(248,239,214,0)');
   ctx.fillStyle = cone;
-  const r = balance.beam.range;
-  ctx.fillRect(origin.x - r, origin.y - r, r * 2, r * 2);
+  ctx.fillRect(0, 0, size, size);
   ctx.globalCompositeOperation = 'destination-in';
-  const falloff = ctx.createRadialGradient(origin.x, origin.y, 0, origin.x, origin.y, r);
+  const falloff = ctx.createRadialGradient(offset, offset, 0, offset, offset, r);
   falloff.addColorStop(0, '#fff'); falloff.addColorStop(.57, '#fffc'); falloff.addColorStop(1, '#fff0');
   ctx.fillStyle = falloff;
-  ctx.fillRect(origin.x - r, origin.y - r, r * 2, r * 2);
+  ctx.fillRect(0, 0, size, size);
+  return ctx.canvas;
+}
+
+function paintHeadlamp(ctx: CanvasRenderingContext2D, sprite: HTMLCanvasElement, origin: Point, heading: number, camera: Box,
+  clip: Path2D, exposure: number, wallSurface?: Path2D) {
+  ctx.save(); projectLights(ctx, camera); ctx.clip(clip);
+  if (wallSurface) ctx.clip(wallSurface);
+  ctx.translate(origin.x, origin.y); ctx.rotate(heading);
+  ctx.globalAlpha = exposure;
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(sprite, -sprite.width / 2, -sprite.height / 2);
   ctx.restore();
 }
 
 function paintPeripheralShade(ctx: CanvasRenderingContext2D, origin: Point, heading: number, camera: Box, directionStrength: number) {
   const { range, peripheralFadeStart, peripheralFadeAngle, peripheralDarkness } = balance.sight;
-  ctx.clearRect(0, 0, width, height);
+  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
   ctx.save(); projectLights(ctx, camera);
   const distance = ctx.createRadialGradient(origin.x, origin.y, range * peripheralFadeStart, origin.x, origin.y, range);
   distance.addColorStop(0, 'rgba(0,0,0,0)');

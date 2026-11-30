@@ -19,7 +19,7 @@ import { spriteCellSize } from './shadow.ts';
 import type { ShadowLight, ShadowMode, SpriteShadows } from './shadow.ts';
 import { enemyGroundRatio, explorerGroundRatio, fixtureGroundRatio } from './shadow-art.ts';
 import { makePixelPostProcess } from './pixel-post.ts';
-import { bakeTileNormals, blendTileBoundaries, createTerrainRelief, drawTileDetail, terrainTextureScale } from './terrain-material.ts';
+import { bakeTileNormals, blendTileBoundaries, createTerrainRelief, drawTileDetail, terrainBakeScale } from './terrain-material.ts';
 import { projectToScreen } from './camera.ts';
 import type { IndirectLighting, LightingOptions } from './gi.ts';
 import type { PilotFrame } from './coop.ts';
@@ -128,12 +128,14 @@ function stationCell(point: StageStation, powered: boolean): readonly [number, n
 
 function sprite(ctx: CanvasRenderingContext2D, atlas: CanvasImageSource, row: number, frame: number, x: number, y: number, w: number, h = w) {
   let left = x - w / 2, top = y - h / 2;
-  const transform = ctx.getTransform();
-  if (!ctx.imageSmoothingEnabled && !transform.b && !transform.c) {
-    left = (Math.round(left * transform.a + transform.e) - transform.e) / transform.a;
-    top = (Math.round(top * transform.d + transform.f) - transform.f) / transform.d;
-    w = Math.max(1, Math.round(w * Math.abs(transform.a))) / Math.abs(transform.a);
-    h = Math.max(1, Math.round(h * Math.abs(transform.d))) / Math.abs(transform.d);
+  if (!ctx.imageSmoothingEnabled) {
+    const transform = ctx.getTransform();
+    if (!transform.b && !transform.c) {
+      left = (Math.round(left * transform.a + transform.e) - transform.e) / transform.a;
+      top = (Math.round(top * transform.d + transform.f) - transform.f) / transform.d;
+      w = Math.max(1, Math.round(w * Math.abs(transform.a))) / Math.abs(transform.a);
+      h = Math.max(1, Math.round(h * Math.abs(transform.d))) / Math.abs(transform.d);
+    }
   }
   ctx.drawImage(atlas, frame * PAD, row * PAD, PAD, PAD, left, top, w, h);
 }
@@ -259,14 +261,14 @@ function terrainPath({ terrainOutlines }: ExpeditionMap) {
   return path;
 }
 
-function buildTerrain(stage: ExpeditionMap, { tiles, mural, debris }: OutpostAtlases, contour: Path2D, software: boolean) {
+function buildTerrain(stage: ExpeditionMap, { tiles, mural, debris }: OutpostAtlases, contour: Path2D) {
   const { world, floor, cables, tileDetails, atlasColumns } = stage;
-  const density = terrainTextureScale;
+  const density = terrainBakeScale(world);
   const blend = stage.id === '1-4';
-  const land = surface(world.width * density, world.height * density, software || blend);
+  const land = surface(Math.round(world.width * density), Math.round(world.height * density));
   land.scale(density, density);
   if (mural) land.drawImage(mural, 0, 0, world.width, world.height);
-  const detail = surface(world.width * density, world.height * density, software || blend);
+  const detail = surface(land.canvas.width, land.canvas.height);
   detail.scale(density, density);
   detail.clip(contour, 'evenodd');
   const normals = surface(detail.canvas.width, detail.canvas.height, true);
@@ -298,7 +300,7 @@ function buildTerrain(stage: ExpeditionMap, { tiles, mural, debris }: OutpostAtl
   if (blend) smoothBoundaries(detail, true);
   if (stage.id === '1-4' && debris) {
     for (const patch of stage.terrainPatches) {
-      const raster = surface(patch.width * density, patch.height * density);
+      const raster = surface(Math.round(patch.width * density), Math.round(patch.height * density));
       const { width: w, height: h } = raster.canvas;
       raster.imageSmoothingEnabled = true;
       raster.drawImage(debris[patch.theme], 0, 0, w, h);
@@ -355,14 +357,14 @@ function buildTerrain(stage: ExpeditionMap, { tiles, mural, debris }: OutpostAtl
       }
     }
   }
-  const paintRelief = createTerrainRelief(normals, heights, stage.material, blend ? floor : undefined);
+  const paintRelief = createTerrainRelief(normals, heights, stage.material, blend ? floor : undefined, density);
   normals.canvas.width = 0;
   heights.canvas.width = 0;
   return { color: land.canvas, paintRelief };
 
   function smoothBoundaries(target: CanvasRenderingContext2D, open: boolean) {
     const pixels = target.getImageData(0, 0, target.canvas.width, target.canvas.height);
-    blendTileBoundaries(pixels, floor, open);
+    blendTileBoundaries(pixels, floor, open, density);
     target.putImageData(pixels, 0, 0);
   }
 }
@@ -462,16 +464,40 @@ function actorCenter(actor: ActorArt, pose: ActorPose) {
     y: actor.y - pose.lift - Math.cos(pose.angle) * pose.anchor * pose.squash };
 }
 
-function drawActor(ctx: CanvasRenderingContext2D, actor: ActorArt, pose: ActorPose, light = 1) {
-  const center = actorCenter(actor, pose);
-  ctx.save(); ctx.translate(center.x, center.y);
-  ctx.scale(pose.flip ? -1 : 1, pose.squash);
-  if (pose.angle) ctx.rotate(pose.angle);
-  ctx.globalAlpha *= corpseOpacity(actor);
-  const tint = pose.tint * light;
-  if (tint !== 1) ctx.filter = `brightness(${tint})`;
-  sprite(ctx, pose.atlas, pose.row, pose.frame, 0, 0, pose.size);
-  ctx.restore();
+function makeActorPainter() {
+  const atlasIds = new WeakMap<CanvasImageSource, number>();
+  const cells = new Map<string, CanvasRenderingContext2D>();
+  let nextId = 0;
+  return (ctx: CanvasRenderingContext2D, actor: ActorArt, pose: ActorPose, light = 1) => {
+    const center = actorCenter(actor, pose);
+    const tint = Math.round(pose.tint * light * 32) / 32;
+    ctx.save(); ctx.translate(center.x, center.y);
+    ctx.scale(pose.flip ? -1 : 1, pose.squash);
+    if (pose.angle) ctx.rotate(pose.angle);
+    ctx.globalAlpha *= corpseOpacity(actor);
+    if (tint === 1) sprite(ctx, pose.atlas, pose.row, pose.frame, 0, 0, pose.size);
+    else {
+      let id = atlasIds.get(pose.atlas);
+      if (id === undefined) { id = nextId++; atlasIds.set(pose.atlas, id); }
+      const key = `${id}/${pose.row}/${pose.frame}/${tint}`;
+      let cell = cells.get(key);
+      if (cell) cells.delete(key);
+      else {
+        // Reuse the bounded cache so drawing a crowd does not run a separate Canvas filter per sprite.
+        if (cells.size >= 128) {
+          const oldest = cells.keys().next().value!;
+          cell = cells.get(oldest)!;
+          cells.delete(oldest);
+          cell.clearRect(0, 0, PAD, PAD);
+        } else cell = surface(PAD, PAD);
+        cell.filter = `brightness(${tint})`;
+        cell.drawImage(pose.atlas, pose.frame * PAD, pose.row * PAD, PAD, PAD, 0, 0, PAD, PAD);
+      }
+      cells.set(key, cell);
+      sprite(ctx, cell.canvas, 0, 0, 0, 0, pose.size);
+    }
+    ctx.restore();
+  };
 }
 
 function drawActorShadow(shadows: SpriteShadows, actor: ActorArt, pose: ActorPose, alpha = 1) {
@@ -1140,7 +1166,7 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
   const { world, gate, gateCenter, landing, relay, relayAccess, relayBody, lift, landmarks } = stage;
   const contour = terrainPath(stage);
   const software = !shadows.accelerated;
-  const { color: terrain, paintRelief } = buildTerrain(stage, atlases, contour, software);
+  const { color: terrain, paintRelief } = buildTerrain(stage, atlases, contour);
   const terrainScale = terrain.width / world.width;
   const floorFeatures: Array<Point & {
     source: HTMLImageElement; cell: readonly [number, number]; size: number; flat: boolean; groundRatio?: number;
@@ -1193,15 +1219,15 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
       sprite(ctx, source, ...cell, x, y, size);
     }
   }
-  const sight = makeVisibility((ctx, camera) => { floorArt(ctx, camera); ground(ctx, camera); }, paintRelief, world, software);
+  const sight = makeVisibility((ctx, camera) => { floorArt(ctx, camera); ground(ctx, camera); }, paintRelief, world, software, terrainScale);
+  const drawActor = makeActorPainter();
   const outline = makeOutliner();
   const fixtures = [landing, ...landmarks, relayAccess, lift, ...('shelter' in stage ? [stage.shelter] : [])];
-  const post = makePixelPostProcess(output, software);
+  const post = makePixelPostProcess(output);
 
   const paint = (frame: Frame, camera: Box, pixelStep: number) => {
     const actualWidth = output.canvas.width, actualHeight = output.canvas.height;
-    const rasterStep = software ? pixelStep : 1;
-    const rasterScaleX = actualWidth / (rasterStep * camera.width), rasterScaleY = actualHeight / (rasterStep * camera.height);
+    const rasterScaleX = actualWidth / (pixelStep * camera.width), rasterScaleY = actualHeight / (pixelStep * camera.height);
     const ctx = post.target(pixelStep);
     ctx.resetTransform();
     ctx.fillStyle = '#000'; ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
@@ -1391,7 +1417,7 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
         { angle: piece.angle, elevation: piece.z, opacity: Math.min(.5, 2.4 - piece.age) });
     }
     drawSupportShadows(shadows, frame, atlases, visible);
-    shadows.paint(ctx, camera, castingLights, frame.blockers, frame.shadowMode, pixelStep);
+    shadows.paint(ctx, camera, castingLights, frame.blockers, frame.shadowMode);
     floorArt(ctx, camera);
 
     ctx.save(); ctx.translate(-camera.x, -camera.y);
@@ -1431,7 +1457,8 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
     }
     ctx.restore();
     const captureIncident = gi.capture(terrain, camera, terrainScale, frame.blockers, frame.lighting.strength > 0 ? frame.lighting.mode : 'direct',
-      [...flashes.map(flash => flash.source ?? flash.from), ...frame.support.flares], frame.flashlightOn);
+      { origin: frame.player, heading: frame.flashlightOn ? frame.player.aim : undefined, lights,
+        flashes: [...flashes.map(flash => flash.source ?? flash.from), ...frame.support.flares] });
     const incidentLight = sight.lightScene(ctx, frame.player, frame.player.aim, camera, frame.blockers, lights, flashes,
       frame.flashlightOn, lamp, captureIncident, directStrength);
     const indirect = gi.paint(incidentLight, camera);
@@ -1462,7 +1489,7 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
       ctx.globalAlpha = ring.life / .4; ctx.strokeStyle = '#b9eeff'; ctx.lineWidth = 4; ctx.stroke();
     }
     ctx.restore();
-    const indirectMask = sight.coverUnseen(ctx, frame.player, camera, frame.blockers, lights, pulses, output.canvas, pixelStep, !!indirect,
+    const indirectMask = sight.coverUnseen(ctx, frame.player, camera, frame.blockers, lights, pulses, output.canvas, pixelStep, indirect,
       frame.flashlightOn ? { origin: lamp, heading: frame.player.aim } : undefined);
 
     // Test visibility at each foot or footprint. A raised sprite cannot be cut by its ground shadow.
@@ -1579,6 +1606,6 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
       drawGamePointer(hud, frame.aim, ui ? undefined : gun.weapon, frame.actionTime - gun.firedAt);
     }
   };
-  return Object.assign(paint, { dispose: paintRelief.dispose,
+  return Object.assign(paint, { dispose: () => { sight.dispose(); paintRelief.dispose(); terrain.width = 0; },
     enemyMuzzle: (point: Point, kind: RangedEnemy, heading: number) => enemyMuzzle(atlases, point, kind, heading) });
 }
