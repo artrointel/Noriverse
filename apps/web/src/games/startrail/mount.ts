@@ -3,6 +3,7 @@ import type { SceneFactory } from '../scene-loader.ts';
 import { OutpostScene } from './scene.ts';
 import type { CoopSceneLink } from './coop.ts';
 import type { StartrailSettings, StartrailStage } from './round.ts';
+import { onAudioReady } from '../../platform/audio.ts';
 import { startrailMaxFps } from './round.ts';
 
 export type StartrailView = {
@@ -25,21 +26,22 @@ export const startrailScene: SceneFactory = view => ({
       if (!notified) { notified = true; ready(); }
     }, settings.language, { settings: settings.settings,
       coop: coop && {
-        host: coop.host, stage: () => current().coop!.stage(),
+        host: coop.host, role: coop.role, players: coop.players, stage: () => current().coop!.stage(), mode: () => current().coop!.mode(), loadouts: () => current().coop!.loadouts(),
         linked: () => current().coop!.linked(), finished: () => current().coop!.finished(),
-        receiveFrame: () => current().coop!.receiveFrame(), receiveInput: () => current().coop!.receiveInput(),
+        receiveFrame: () => current().coop!.receiveFrame(), receiveInput: role => current().coop!.receiveInput(role),
         sendInput: input => current().coop!.sendInput(input), sendFrame: frame => current().coop!.sendFrame(frame),
-        checkpoint: stage => current().coop!.checkpoint(stage),
+        checkpoint: (stage, mode, loadouts) => current().coop!.checkpoint(stage, mode, loadouts),
       },
       started: () => current().active, ended: () => view().finished, interval: () => current().interval,
       finish: success => current().finish(success), stageChanged: stage => current().stageChanged(stage) });
     scene.setPixelStep(settings.pixelStep);
     scene.setVolume(settings.effects);
     scene.setMuted(settings.muted);
+    const stopAudioReady = onAudioReady(() => scene.unlockAudio());
     const game = new Phaser.Game({
       type: Phaser.CANVAS, parent, ...size,
       render: { clearBeforeRender: false, antialias: false, transparent: true },
-      backgroundColor: '#020409', disableContextMenu: true, audio: { noAudio: true },
+      backgroundColor: '#020409', disableContextMenu: true, audio: { noAudio: true }, input: { activePointers: 3 },
       scale: { mode: Phaser.Scale.NONE },
       fps: { limit: startrailMaxFps, smoothStep: false },
       physics: { default: 'matter', matter: { gravity: { x: 0, y: 0 }, autoUpdate: false } }, scene,
@@ -67,7 +69,7 @@ export const startrailScene: SceneFactory = view => ({
       resize(next) { size = next; if (game.isBooted) applySize(); },
       refreshInputBounds() { if (game.isBooted) game.scale.refresh(); },
       setPaused: paused => scene.setExternalPause(paused),
-      destroy() { overlay.remove(); game.destroy(true); },
+      destroy() { stopAudioReady(); overlay.remove(); game.destroy(true); },
     };
   },
 });

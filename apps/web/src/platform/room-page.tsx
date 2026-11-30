@@ -13,7 +13,7 @@ import { readGuestSeat, readRecentRooms } from '../network/guest-seat.ts';
 import type { GuestRoom } from '../network/guest-seat.ts';
 import { winRate } from '../../../../packages/protocol/profile.ts';
 import type { PublicProfile } from '../../../../packages/protocol/profile.ts';
-import { gameIds, games } from './game-catalog.ts';
+import { catalogGameIds, games, isPlayableGame } from './game-catalog.ts';
 import { RoomPlayerAvatar } from './avatar.tsx';
 import { FriendButton, InviteDialog } from './friends.tsx';
 import type { Friends } from './friends.tsx';
@@ -48,7 +48,7 @@ function ConnectionReport({ read }: { read: () => string | undefined }) {
       onFocus={event => event.currentTarget.select()} />}
   </>;
 }
-const roomGames = gameIds.filter(isRoomGame);
+const roomGames = catalogGameIds.filter(isRoomGame);
 
 export function CreateRoomPage({ selected, select, navigate }: {
   selected?: RoomGame; select: (game: RoomGame) => void; navigate: Navigate;
@@ -173,6 +173,7 @@ export function RoomPage({ room, friends, ownProfile, invite, navigate, onPlay }
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [recent, setRecent] = useState<GuestRoom[]>([]);
   const activeGame = room.matchId ? room.game : 'omok';
+  const gamePlayable = isPlayableGame(activeGame);
   const shareUrl = new URL(routeHref(room.code ? '/room?room=' + room.code : '/room'), location.origin);
   const connected = room.state === 'connected';
   const hasRoom = room.active;
@@ -185,7 +186,7 @@ export function RoomPage({ room, friends, ownProfile, invite, navigate, onPlay }
   const teamEditing = Boolean(room.teams) && !room.started;
   const needsRivals = teamEditing && participants.length >= 2 && activeTeams(room.teams!).length < 2;
   const unassigned = room.teams ? rosterPlayers.filter(person => !teamFor(room.teams, person.role)) : [];
-  const canEdit = room.role === 'host' && (!room.started || room.finishedAt > 0);
+  const canEdit = gamePlayable && room.role === 'host' && (!room.started || room.finishedAt > 0);
   const canChange = room.role === 'host' && gameChoices.length > 0;
   const canRetry = !needsRivals && (room.needsReconnect || (connected && room.role === 'host' && !room.canStart && (activeGame !== 'liar' || participants.length >= 3)));
 
@@ -202,7 +203,7 @@ export function RoomPage({ room, friends, ownProfile, invite, navigate, onPlay }
           body: JSON.stringify(candidates), signal: controller.signal });
         const rooms: unknown = response.ok ? await response.json() : [];
         if (!controller.signal.aborted && current === revision) setRecent(Array.isArray(rooms) ? rooms.filter(room => room
-          && candidates.some(candidate => candidate.code === room.code) && isRoomGame(room.game)) : []);
+          && candidates.some(candidate => candidate.code === room.code) && isPlayableGame(room.game)) : []);
       } catch { if (!controller.signal.aborted && current === revision) setRecent([]); }
     }
     void check();
@@ -292,7 +293,7 @@ export function RoomPage({ room, friends, ownProfile, invite, navigate, onPlay }
     </header>
     {createPortal(<ReactionLayer events={room.lobbyReactions.events} viewport />, document.body)}
     <GameFeature game={activeGame} heading={t(activeGame)}>
-      <div className="lobby-feature-rules"><GameRulesSummary game={activeGame} settings={room.settings} /></div>
+      {gamePlayable && <div className="lobby-feature-rules"><GameRulesSummary game={activeGame} settings={room.settings} /></div>}
       <div className="lobby-feature-panels">
         {room.roomHistory.length > 0 && <RoomRankingBoard key={room.code} entries={room.roomHistory} participants={participants}
           roomTitle={room.title} test={room.testMatch && !room.mockControls} />}
@@ -366,7 +367,8 @@ export function RoomPage({ room, friends, ownProfile, invite, navigate, onPlay }
           onClick={() => setSettingsOpen(true)}><GearIcon />{t('settings')}</button>}
         {canChange && <button type="button" className="button button-secondary"
           onClick={() => setGamesOpen(true)}>{t('changeRoomGame')}</button>}
-        {(room.role === 'host' || (connected && room.started && room.inMatch)) &&
+        {!gamePlayable && <p className="muted" role="status">{t('notFound')}</p>}
+        {gamePlayable && (room.role === 'host' || (connected && room.started && room.inMatch)) &&
           <button type="button" className="button button-primary" disabled={room.changingGame || (!room.started && !room.canStart)}
             aria-describedby={!room.started && !room.canStart ? 'lobby-connection' : undefined}
             onClick={onPlay}>{t(room.finishedAt ? 'resultTitle' : room.started ? 'resume' : 'start')}</button>}

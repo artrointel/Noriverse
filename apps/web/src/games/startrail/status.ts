@@ -14,18 +14,21 @@ export type Statuses = Partial<Record<StatusKind, StatusEffect>>;
 
 type StatusProc = { kind: StatusKind; chance: number; strongChance?: number };
 const combatStatusProcs: Readonly<Partial<Record<string, StatusProc>>> = {
-  pulse: { kind: 'ignition', chance: .33 },
   boar: { kind: 'stun', chance: .30 },
   spore: { kind: 'freeze', chance: .40, strongChance: .55 },
   grub: { kind: 'poison', chance: .28 },
   sentinel: { kind: 'shock', chance: .25, strongChance: .40 },
 };
 
+export function rollStatus(statuses: Statuses, kind: StatusKind, chance: number, now: number, level: StatusLevel = 1, random = Math.random) {
+  if (random() < chance) applyStatus(statuses, kind, level, now);
+}
+
 export function rollCombatStatus(statuses: Statuses, source: string, now: number, strong = false, random = Math.random) {
   const proc = Object.hasOwn(combatStatusProcs, source) ? combatStatusProcs[source] : undefined;
   if (!proc) return;
   const strongChance = strong ? proc.strongChance : undefined;
-  if (random() < (strongChance ?? proc.chance)) applyStatus(statuses, proc.kind, strongChance === undefined ? 1 : 2, now);
+  rollStatus(statuses, proc.kind, strongChance ?? proc.chance, now, strongChance === undefined ? 1 : 2, random);
 }
 
 export function applyStatus(statuses: Statuses, kind: StatusKind, level: StatusLevel, now: number) {
@@ -59,13 +62,13 @@ export function statusModifiers(statuses: Statuses, now: number) {
   };
 }
 
-export function tickStatuses(statuses: Statuses, now: number, hp: number, maxHp: number) {
+export function tickStatuses(statuses: Statuses, now: number, hp: number, maxHp: number, damageScale = 1) {
   const dot = [statuses.ignition, statuses.poison].filter((effect): effect is StatusEffect => !!effect);
   while (dot.length) {
     const effect = dot.reduce((first, next) => first.tickAt <= next.tickAt ? first : next);
     if (effect.tickAt > now + 1e-8) break;
     if (effect.tickAt <= effect.until + 1e-8) {
-      hp = Math.max(0, hp - (effect.kind === 'poison' ? hp * .05 : maxHp * .05 * effect.level));
+      hp = Math.max(0, hp - (effect.kind === 'poison' ? hp * .05 : maxHp * .05 * effect.level) * damageScale);
       effect.tickAt++;
     } else dot.splice(dot.indexOf(effect), 1);
   }

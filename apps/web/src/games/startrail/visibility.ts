@@ -590,7 +590,7 @@ export function peripheralLight(origin: Point, heading: number, point: Point, fl
   return 1 - angularShade * distanceShade * peripheralDarkness;
 }
 
-function makeBeamSprite() {
+export function makeBeamSprite() {
   const r = balance.beam.range, size = Math.ceil(r * 2), offset = size / 2;
   const ctx = surface(size, size);
   const spread = balance.beam.halfAngle / Math.PI;
@@ -613,6 +613,12 @@ function paintHeadlamp(ctx: CanvasRenderingContext2D, sprite: HTMLCanvasElement,
   clip: Path2D, exposure: number, wallSurface?: Path2D) {
   ctx.save(); projectLights(ctx, camera); ctx.clip(clip);
   if (wallSurface) ctx.clip(wallSurface);
+  drawHeadlampSprite(ctx, sprite, origin, heading, exposure);
+  ctx.restore();
+}
+
+export function drawHeadlampSprite(ctx: CanvasRenderingContext2D, sprite: HTMLCanvasElement, origin: Point, heading: number, exposure: number) {
+  ctx.save();
   ctx.translate(origin.x, origin.y); ctx.rotate(heading);
   ctx.globalAlpha = exposure;
   ctx.imageSmoothingEnabled = true;

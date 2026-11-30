@@ -22,6 +22,14 @@ export function readResolution(value: string | null): RenderResolution {
 
 export function renderFrameSize(quality: RenderResolution, availableWidth: number, availableHeight: number, sceneHeight: number): RenderSize {
   const limit = quality === 'auto' ? fixedResolutions[fixedResolutions.length - 1] : quality;
+  return fitStageFrame(availableWidth, availableHeight, sceneHeight, limit);
+}
+
+export function fullscreenFrameSize(availableWidth: number, availableHeight: number, sceneHeight: number): RenderSize {
+  return fitStageFrame(availableWidth, availableHeight, sceneHeight, Infinity);
+}
+
+function fitStageFrame(availableWidth: number, availableHeight: number, sceneHeight: number, limit: number): RenderSize {
   const aspect = sceneHeight / tableSize;
   const width = Math.max(0, Math.floor(Math.min(limit, availableWidth, availableHeight / aspect)));
   return { width, height: Math.round(width * aspect) };

@@ -87,7 +87,7 @@ function sculptBoundary(loop: Point[], tile: number, diagonals: readonly Diagona
   return curve;
 }
 
-function wallPolygon(vertices: Point[]): Box {
+export function wallPolygon(vertices: Point[]): Box {
   let area = 0, x = 0, y = 0;
   const planes = vertices.map((point, i) => {
     const next = vertices[(i + 1) % vertices.length];
@@ -100,6 +100,30 @@ function wallPolygon(vertices: Point[]): Box {
   const left = Math.min(...xs), top = Math.min(...ys);
   return { x: left, y: top, width: Math.max(...xs) - left, height: Math.max(...ys) - top,
     polygon: { vertices, planes, center: { x: x / (3 * area), y: y / (3 * area) } } };
+}
+
+export function obstaclePieces(vertices: Point[]) {
+  const turn = (a: Point, b: Point, c: Point) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  const area = vertices.reduce((sum, p, i) => {
+    const q = vertices[(i + 1) % vertices.length];
+    return sum + p.x * q.y - p.y * q.x;
+  }, 0);
+  const ring = area < 0 ? vertices.slice() : vertices.slice().reverse();
+  if (ring.every((b, i) => turn(ring[(i + ring.length - 1) % ring.length], b, ring[(i + 1) % ring.length]) <= 0))
+    return [wallPolygon(ring)];
+  const result: Box[] = [];
+  while (ring.length > 3) {
+    const ear = ring.findIndex((b, i) => {
+      const a = ring[(i + ring.length - 1) % ring.length], c = ring[(i + 1) % ring.length];
+      return turn(a, b, c) < -1e-6 && ring.every(p =>
+        p === a || p === b || p === c || turn(a, b, p) > 0 || turn(b, c, p) > 0 || turn(c, a, p) > 0);
+    });
+    if (ear < 0) throw new Error('Invalid terrain obstacle polygon');
+    result.push(wallPolygon([ring[(ear + ring.length - 1) % ring.length], ring[ear], ring[(ear + 1) % ring.length]]));
+    ring.splice(ear, 1);
+  }
+  result.push(wallPolygon(ring));
+  return result;
 }
 
 export function buildTerrainGeometry(floor: readonly (readonly boolean[])[], tile: number, diagonals: readonly DiagonalCorner[] = []) {

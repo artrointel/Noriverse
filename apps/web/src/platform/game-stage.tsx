@@ -13,7 +13,7 @@ import { isTilePuzzle } from '../../../../packages/protocol/games.ts';
 import type { GameView } from '../games/game-view.ts';
 import type { mountGame } from '../games/scenes.ts';
 import { sceneLoaders } from '../games/scene-loader.ts';
-import { availableStageHeight, centeredStageScroll, fixedResolutions, readResolution, renderBufferSize, renderFrameSize } from '../games/render-resolution.ts';
+import { availableStageHeight, centeredStageScroll, fixedResolutions, fullscreenFrameSize, readResolution, renderBufferSize, renderFrameSize } from '../games/render-resolution.ts';
 import type { RenderResolution } from '../games/render-resolution.ts';
 import { tableSize } from '../games/table.ts';
 import { orbitSceneHeight } from '../games/slime/rules.ts';
@@ -32,6 +32,8 @@ import { TouchBurst } from './touch-burst.tsx';
 import { GearIcon } from './gear-icon.tsx';
 import { GameReactions } from './game-reactions.tsx';
 import type { RoomReactions } from './game-reactions.tsx';
+import { createFullscreenController } from './fullscreen.ts';
+import type { FullscreenMode } from './fullscreen.ts';
 import { setMatchMusic } from './audio.ts';
 import { useBurgerPixelStep } from './preferences.ts';
 import type { RoundAnnouncement } from '../games/round-announcement.ts';
@@ -83,7 +85,8 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
   const roundAntialias = graphics.antialias;
   const [status, setStatus] = useState<'ready' | 'loading' | 'error'>('loading');
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [expanded, setExpanded] = useState<'native' | 'page' | null>(null);
+  const [expanded, setExpanded] = useState<FullscreenMode>(null);
+  const fullscreen = useRef<ReturnType<typeof createFullscreenController>>(null);
   const boardSize = view.mole?.size ?? view.sichuan?.size ?? (id === 'othello' ? othelloSize : id === 'chess' ? chessSize : omokSize);
   const notifyReady = useEffectEvent(() => onReady?.());
   const boardLabel = id === 'physics' ? 'physicsBoard' : id === 'othello' ? 'othelloBoard' : id === 'chess' ? 'chessBoard' : id === 'sichuan' ? 'sichuanBoard'
@@ -118,7 +121,9 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
       const inset = (property: string) => Number.parseFloat(style.getPropertyValue(property)) || 0;
       const availableWidth = expanded ? element.clientWidth
         : layout.clientWidth - inset('padding-left') - inset('padding-right') - inset('--stage-sidebar-width') - inset('column-gap');
-      const fitted = renderFrameSize(resolution, availableWidth, availableHeight, sceneHeight);
+      const fitted = expanded && landscapeFullscreen
+        ? fullscreenFrameSize(availableWidth, availableHeight, sceneHeight)
+        : renderFrameSize(resolution, availableWidth, availableHeight, sceneHeight);
       const density = window.devicePixelRatio || 1;
       const pixelFit = id === 'burger' ? fitBurgerPixels(fitted.width, fitted.height, density, pixelStep) : undefined;
       const frame = pixelFit?.frame ?? fitted;
@@ -157,7 +162,7 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
       window.removeEventListener('resize', measure);
       viewport?.removeEventListener('resize', measure);
     };
-  }, [resolution, expanded, sceneHeight, id, pixelStep]);
+  }, [resolution, expanded, sceneHeight, id, pixelStep, landscapeFullscreen]);
 
   useEffect(() => {
     if (status !== 'ready' || expanded || resolution !== 'auto' || centered.current) return;
@@ -220,11 +225,12 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
 
   useEffect(() => {
     const element = mount.current;
-    if (!element) return;
+    const loadScene = sceneLoaders[id];
+    if (!element || !loadScene) return;
     let canceled = false;
     let instance: ReturnType<typeof mountGame> | undefined;
     setStatus('loading');
-    void Promise.all([import('../games/scenes.ts'), sceneLoaders[id]()]).then(async ([{ mountGame, loadRoundAnnouncementAssets }, createScene]) => {
+    void Promise.all([import('../games/scenes.ts'), loadScene()]).then(async ([{ mountGame, loadRoundAnnouncementAssets }, createScene]) => {
       if (canceled) return;
       await Promise.all([loadRoundAnnouncementAssets(), loadGameFont()]);
       if (canceled) return;
@@ -240,52 +246,14 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
     };
   }, [id, matchId, loadAttempt, roundAntialias]);
 
-  useEffect(() => {
-    const onFullscreenChange = () => {
-      setExpanded(previous => document.fullscreenElement === shell.current ? 'native'
-        : previous === 'native' ? null : previous);
-    };
-    const onEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog.popup-surface[open]')) {
-        setExpanded(previous => previous === 'page' ? null : previous);
-      }
-    };
-    document.addEventListener('fullscreenchange', onFullscreenChange);
-    window.addEventListener('keydown', onEscape);
-    return () => {
-      document.removeEventListener('fullscreenchange', onFullscreenChange);
-      window.removeEventListener('keydown', onEscape);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (expanded !== 'page') return;
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => { document.body.style.overflow = previous; };
-  }, [expanded]);
-
-  async function toggleFullscreen() {
-    if (expanded === 'native') {
-      await document.exitFullscreen();
-    } else if (expanded === 'page') {
-      setExpanded(null);
-    } else {
-      try {
-        if (!shell.current?.requestFullscreen) throw new Error();
-        await shell.current.requestFullscreen();
-      } catch {
-        setExpanded('page');
-        return;
-      }
-      if (document.fullscreenElement !== shell.current || !shell.current) return;
-      setExpanded('native');
-      if (landscapeFullscreen && matchMedia('(pointer: coarse)').matches) {
-        const orientation = screen.orientation as (ScreenOrientation & { lock?: (value: 'landscape') => Promise<void> }) | undefined;
-        try { await orientation?.lock?.('landscape'); } catch { /* The portrait hint remains available. */ }
-      }
-    }
-  }
+  useLayoutEffect(() => {
+    const target = shell.current;
+    if (!target) return;
+    const controller = createFullscreenController(target, setExpanded, { landscape: landscapeFullscreen,
+      canDismiss: () => !document.querySelector('dialog.popup-surface[open]') });
+    fullscreen.current = controller;
+    return () => { fullscreen.current = null; controller.dispose(); };
+  }, [landscapeFullscreen]);
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (view.burger) return;
@@ -331,7 +299,7 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
       ? t('memoryFaceDown') : t('sichuanMotifs_' + view.sichuan.theme).split('|')[focusTile]);
 
   return (
-    <section className={expanded === 'page' ? 'stage stage-expanded' : 'stage'} ref={shell}>
+    <section className="stage" data-fullscreen={expanded ?? undefined} data-landscape={landscapeFullscreen || undefined} ref={shell}>
       <div className="stage-bar">
         {stageContext && <div className="stage-context">
           <span>{stageContext.mode}</span><strong>{stageContext.map}</strong>
@@ -358,7 +326,7 @@ export function GameStage({ id, matchId, antialias, resolution, onResolution, on
               if (gameInfo.current) gameInfo.current.open = false;
               setHelpOpen(true);
             }}>?</button>
-          <button className="button button-secondary stage-control" type="button" onClick={() => void toggleFullscreen()}>
+          <button className="button button-secondary stage-control" type="button" aria-pressed={Boolean(expanded)} onClick={() => void fullscreen.current?.toggle()}>
             {t(expanded ? 'restore' : 'fullscreen')}
           </button>
           <RoomRankingControl />

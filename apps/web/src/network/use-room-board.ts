@@ -46,8 +46,9 @@ import { advanceMole, createMoleRound, defaultMoleSettings, nextMoleAt, resignMo
 import { advanceBurger, applyBurgerAction, burgerResigned, createBurgerRound, defaultBurgerMinutes, nextBurgerAt, resignBurger, startBurgerRound } from '../games/burger/rules.ts';
 import { defaultBurgerDifficulty } from '../games/burger/balance.ts';
 import type { BurgerAction } from '../games/burger/rules.ts';
-import { commitStartrailStage, createStartrailRound, defaultStartrailSettings } from '../games/startrail/round.ts';
-import type { StartrailStage } from '../games/startrail/round.ts';
+import { setStartrailScene, createStartrailRound, defaultStartrailSettings } from '../games/startrail/round.ts';
+import type { Loadout } from '../games/startrail/loadout.ts';
+import type { StartrailMode, StartrailStage } from '../games/startrail/round.ts';
 import { mergePilotInput, readExpeditionFrame, readPilotInput } from '../games/startrail/coop.ts';
 import type { ExpeditionFrame, PilotInput } from '../games/startrail/coop.ts';
 
@@ -98,7 +99,7 @@ export function useRoomBoard(profile: ProfileSummary | undefined, language: 'ko'
   const activeView = useRef(activity);
   const match = useRef<Match>(blankMatch);
   const arcadeBroadcast = useRef({ sentAt: -Infinity, timer: 0 });
-  const startrailInput = useRef<{ id: string; at: number; value: PilotInput }>(undefined);
+  const startrailInputs = useRef(new Map<Role, { id: string; at: number; value: PilotInput }>());
   const startrailFrame = useRef<{ id: string; value: ExpeditionFrame }>(undefined);
   const operation = useRef(0);
   const ready = useRef(false);
@@ -621,7 +622,7 @@ export function useRoomBoard(profile: ProfileSummary | undefined, language: 'ko'
     if (current.liar) return commitLiar(actor, { kind: 'resign' });
     const now = Date.now();
     if (!matchInProgress(current, now)) return false;
-    if (current.startrail) return finishStartrail(false);
+    if (current.startrail) return current.startrail.players.includes(actor) && finishStartrail(false);
     if (current.burger) {
       const burger = resignBurger(current.burger, actor);
       if (!burger) return false;
@@ -777,18 +778,21 @@ export function useRoomBoard(profile: ProfileSummary | undefined, language: 'ko'
         const current = match.current;
         if (raw.type === 'startrail-input' || raw.type === 'startrail-frame') {
           if (!('id' in raw) || raw.id !== current.id || !current.startrail || !current.startedAt || !('value' in raw)) return;
-          if (raw.type === 'startrail-input' && seat.current?.role === 'host' && peer === current.startrail.players[1]
+          if (raw.type === 'startrail-input' && seat.current?.role === 'host' && peer !== 'host' && current.startrail.players.includes(peer)
             && readyForPlay() && matchInProgress(current, Date.now())) {
+            if (('revision' in raw ? raw.revision : undefined) !== current.startrail.revision) return;
             const value = readPilotInput(raw.value);
-            const at = performance.now(), previous = startrailInput.current;
+            const at = performance.now(), previous = startrailInputs.current.get(peer);
             if (value && !(previous?.id === current.id && at - previous.at < 19)) {
-              startrailInput.current = { id: current.id, at,
-                value: mergePilotInput(previous?.id === current.id && at - previous.at < 425 ? previous.value : undefined, value) };
+              startrailInputs.current.set(peer, { id: current.id, at,
+                value: mergePilotInput(previous?.id === current.id && at - previous.at < 425 ? previous.value : undefined, value) });
             }
           } else if (raw.type === 'startrail-frame' && seat.current?.role !== 'host' && peer === 'host'
             && seat.current && current.startrail.players.includes(seat.current.role)) {
-            const value = readExpeditionFrame(raw.value);
-            if (value?.stage === current.startrail.stage) startrailFrame.current = { id: current.id, value };
+            const value = readExpeditionFrame(raw.value, current.startrail.players.length);
+            if (value?.stage === current.startrail.stage && value.revision === current.startrail.revision &&
+                Boolean(value.cruiser) === ((current.startrail.mode ?? 'cruiser') === 'cruiser'))
+              startrailFrame.current = { id: current.id, value };
           }
           return;
         }
@@ -1142,34 +1146,39 @@ export function useRoomBoard(profile: ProfileSummary | undefined, language: 'ko'
     burger: round.burger,
     startrail: round.startrail,
     startrailChannel: {
-      receiveInput() {
-        const field = startrailInput.current;
+      receiveInput(player: Role) {
+        const field = startrailInputs.current.get(player);
         if (!readyForPlay() || !field || field.id !== match.current.id || performance.now() - field.at >= 425) return;
         const value = field.value;
-        field.value = { ...value, pressed: 0 };
+        field.value = { ...value, pressed: 0, deck: undefined };
         return value;
       },
       receiveFrame() {
         const field = startrailFrame.current;
-        if (field?.id === match.current.id && field.value.stage === match.current.startrail?.stage) return field.value;
+        const current = match.current;
+        if (field?.id === current.id && field.value.stage === current.startrail?.stage &&
+            field.value.revision === current.startrail.revision) return field.value;
       },
       sendInput(value: PilotInput) {
         const current = match.current;
-        return Boolean(current.startrail && seat.current?.role === current.startrail.players[1] && readyForPlay()
-          && link.current?.send({ type: 'startrail-input', id: current.id, value }));
+        const own = seat.current?.role;
+        return Boolean(current.startrail && own && own !== 'host' && current.startrail.players.includes(own) && readyForPlay()
+          && link.current?.send({ type: 'startrail-input', id: current.id, revision: current.startrail.revision, value }));
       },
       sendFrame(value: ExpeditionFrame) {
         const current = match.current;
         if (seat.current?.role === 'host' && value.stage === current.startrail?.stage && readyForPlay()) {
-          link.current?.send({ type: 'startrail-frame', id: current.id, value }, current.startrail.players[1]);
+          const message = { type: 'startrail-frame', id: current.id, value: { ...value, revision: current.startrail.revision } };
+          for (const player of current.startrail.players.slice(1)) link.current?.send(message, player);
         }
       },
-      checkpoint(stage: StartrailStage) {
+      checkpoint(stage: StartrailStage, mode: StartrailMode, loadouts: Loadout[]) {
         const current = match.current;
         if (seat.current?.role !== 'host' || !current.startrail || !matchInProgress(current, Date.now())) return false;
-        const next = commitStartrailStage(current.startrail, stage);
+        const next = setStartrailScene(current.startrail, stage, mode, loadouts);
         if (!next) return false;
-        startrailInput.current = undefined;
+        startrailInputs.current.clear();
+        startrailFrame.current = undefined;
         update({ ...current, startrail: next });
         snapshot();
         return true;

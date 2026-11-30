@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { isTurnLimit, nextDeadline, readPendingTimeout, resolveTurnTimeout } from '../apps/web/src/games/turn-clock.ts';
-import { availableStageHeight, centeredStageScroll, readResolution, renderBufferSize, renderFrameSize } from '../apps/web/src/games/render-resolution.ts';
+import { availableStageHeight, centeredStageScroll, fullscreenFrameSize, readResolution, renderBufferSize, renderFrameSize } from '../apps/web/src/games/render-resolution.ts';
 import { readProfilePreferences } from '../packages/protocol/profile.ts';
 import { readInvite, readRelayData, readRoomActivity, readRoomLinks, readSignal, readTouch } from '../packages/protocol/rooms.ts';
 import { summarizeIcePath } from '../apps/web/src/network/room-diagnostics.ts';
@@ -78,6 +78,8 @@ test('graphics resolution matches the available display area and preserves the s
   assert.deepEqual(renderFrameSize(720, 425, Infinity, 480), { width: 425, height: 425 });
   assert.deepEqual(renderFrameSize(720, 900, 640, 640), { width: 480, height: 640 });
   assert.deepEqual(renderFrameSize(720, 900, Infinity, 640), { width: 720, height: 960 });
+  assert.deepEqual(fullscreenFrameSize(1380, 720, 270), { width: 1280, height: 720 });
+  assert.deepEqual(renderBufferSize(480, fullscreenFrameSize(1380, 720, 270), 270, 2), { width: 480, height: 270 });
 });
 
 test('fit and centering account for the sticky header and game card chrome', () => {

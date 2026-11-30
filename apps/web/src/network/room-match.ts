@@ -183,7 +183,7 @@ export function resumeMatchClock(match: Match, now: number): Match {
 }
 
 function matchRevision(match: Match) {
-  if (match.startrail) return startrailStages.indexOf(match.startrail.stage);
+  if (match.startrail) return match.startrail.revision ?? startrailStages.indexOf(match.startrail.stage);
   return match.burger?.revision ?? match.mole?.revision ?? match.slime?.revision ?? match.liar?.revision ?? match.sketch?.revision ?? match.puzzle?.revision ?? match.physics?.revision ?? match.history.length;
 }
 

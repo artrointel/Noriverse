@@ -36,6 +36,7 @@ type MusicPlayback = {
 };
 const trackTimeLimit = 10 * 60;
 const musicFadeSeconds = .85;
+const recordingTracks = import.meta.env?.PROD ? undefined : startrailTracks;
 const gameTracks: Record<ProfileGame, readonly MusicTrack[]> = {
   omok: ['paperConstellation', 'rainAtMidnight', 'citrusTerrace', 'belowTheTide', 'rooftopStatic', 'pebbleDub',
     'cornerBooth', 'silkPond', 'beforeFirstTrain'],
@@ -54,7 +55,7 @@ const gameTracks: Record<ProfileGame, readonly MusicTrack[]> = {
   slime: ['orbit', 'skyRelay', 'prismDrive', 'paperComet', 'glassDistrict', 'moonbaseSignal', 'saturnWind'],
   mole: ['starBop', 'lemonSprint', 'melonSurf', 'highlandParade', 'starlightTroupe', 'harborSocial'],
   burger: ['lemonSprint', 'melonSurf', 'highlandParade', 'cornerBooth', 'harborSocial', 'starlightTroupe'],
-  startrail: Object.keys(startrailTracks) as StartrailTrack[],
+  startrail: recordingTracks ? Object.keys(recordingTracks) as StartrailTrack[] : [],
 };
 
 function randomTrack<T extends MusicTrack>(tracks: readonly T[], previous?: string | null, lastMatchTrack?: MusicTrack): T {
@@ -181,10 +182,10 @@ export function setLobbyMusic() {
 }
 
 export function setMatchMusic(game: ProfileGame, id: string) {
-  if (!id) return;
+  const tracks = gameTracks[game];
+  if (!id || tracks.length === 0) return;
   inMatch = true;
   if (lastMatch?.id === id && lastMatch.game === game) { changeMusicTrack(lastMatch.track); return; }
-  const tracks = gameTracks[game];
   const previous = lastMatch?.game === game ? lastMatch.track : undefined;
   const track = previous || musicTrack === tracks[0] ? randomTrack(tracks, musicTrack, previous) : tracks[0];
   lastMatch = { id, game, track };
@@ -422,8 +423,8 @@ function startMusicTrack(audio: NonNullable<typeof graph>, time: number): MusicP
   output.gain.linearRampToValueAtTime(1, end);
   output.connect(audio.music);
   let recording: MusicPlayback['recording'];
-  if (Object.hasOwn(startrailTracks, musicTrack)) {
-    const media = new Audio(startrailTracks[musicTrack as StartrailTrack]);
+  if (recordingTracks && Object.hasOwn(recordingTracks, musicTrack)) {
+    const media = new Audio(recordingTracks[musicTrack as StartrailTrack]);
     media.loop = true;
     const source = audio.context.createMediaElementSource(media);
     source.connect(output);

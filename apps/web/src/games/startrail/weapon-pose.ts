@@ -10,6 +10,13 @@ export const gunArt = {
   medical: { size: 32, tip: 54 / 128, tipY: -4 / 128, grip: [31, 87], support: [81, 75], kick: 0, lift: 0, duration: .12, flash: .22, glow: '139,255,221' },
 } as const;
 
+const expansionPose = { size: 39, tip: .43, tipY: -.045, grip: [33, 80], support: [81, 77], kick: 3.1, lift: .95,
+  duration: .13, flash: .43, glow: '154,226,255' } as const;
+
+export function weaponPose(weapon: Weapon) {
+  return weapon in gunArt ? gunArt[weapon as keyof typeof gunArt] : expansionPose;
+}
+
 const turretBaseSize = 34, turretBaseOffset = 9, turretBarrelSize = 34;
 const baseSocket = { x: .5, y: 25 / 128 }, barrelSocket = { x: 48 / 128, y: .5 };
 export const turretArt = { baseSize: turretBaseSize, barrelSize: turretBarrelSize, baseSocket, barrelSocket,
@@ -43,7 +50,7 @@ function barrel(mount: Point, heading: number, lift: number, length: number, til
 }
 
 export function heldPose(point: Point, heading: number, weapon: Weapon, age: number, lean = 0, drawn = 1, bob = 0) {
-  const stats = gunArt[weapon];
+  const stats = weaponPose(weapon);
   const recoil = Math.max(0, 1 - age / stats.duration) ** 1.65;
   const side = Math.cos(heading) < 0 ? -1 : 1;
   const lift = 13 - Math.sin(heading) * 5 - Math.abs(Math.cos(heading)) * 2;

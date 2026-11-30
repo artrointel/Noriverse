@@ -18,7 +18,7 @@ import type { AudioLevels } from './platform/audio.ts';
 import { CatalogPage, GameDetail } from './platform/catalog-pages.tsx';
 import { explorerCopy } from './platform/explorers.ts';
 import { GameSetup } from './platform/game-setup.tsx';
-import { games } from './platform/game-catalog.ts';
+import { games, isPlayableGame } from './platform/game-catalog.ts';
 import { BackNavigation, explorerPath, gamePath, roomActivityForRoute, RouteLink, useNavigation } from './platform/navigation.tsx';
 import type { GameMode } from './platform/navigation.tsx';
 import { PlayPage } from './platform/play-page.tsx';
@@ -41,7 +41,8 @@ const LiarPage = lazy(() => import('./platform/liar-page.tsx').then(module => ({
 const SlimePage = lazy(() => import('./platform/slime-page.tsx').then(module => ({ default: module.SlimePage })));
 const MolePage = lazy(() => import('./platform/mole-page.tsx').then(module => ({ default: module.MolePage })));
 const BurgerPage = lazy(() => import('./platform/burger-page.tsx').then(module => ({ default: module.BurgerPage })));
-const StartrailPage = lazy(() => import('./platform/startrail-page.tsx').then(module => ({ default: module.StartrailPage })));
+const StartrailPage = import.meta.env.DEV
+  ? lazy(() => import('./platform/startrail-page.tsx').then(module => ({ default: module.StartrailPage }))) : undefined;
 const ExplorerPage = lazy(() => import('./platform/explorer-pages.tsx'));
 
 function App() {
@@ -68,8 +69,9 @@ function App() {
   const roomOpen = room.active;
   const roomAction = t(roomOpen ? 'activeRoom' : 'joinRoom');
   const roomTitle = roomOpen ? room.title : undefined;
+  const savedRoom = room.guestRoom && isPlayableGame(room.guestRoom.game) ? room.guestRoom : undefined;
   const roomActionLabel = roomTitle ? roomAction + ' · ' + roomTitle : roomAction;
-  const backdropGame = playGame ?? (roomOpen && (route.page === 'room' || (route.page === 'play' && route.online)) ? room.game : undefined);
+  const backdropGame = playGame ?? (roomOpen && isPlayableGame(room.game) && (route.page === 'room' || (route.page === 'play' && route.online)) ? room.game : undefined);
   const [nameDismissed, setNameDismissed] = useState(() => Boolean(room.guestRoom));
   const [editName, setEditName] = useState(false);
   const [pendingFavorite, setPendingFavorite] = useState<CatalogGameId>();
@@ -117,7 +119,7 @@ function App() {
   useEffect(() => {
     if (!room.started) {
       matchOpened.current = '';
-    } else if (!room.finishedAt && room.role && room.role !== 'host' && room.inMatch && matchOpened.current !== room.matchId) {
+    } else if (isPlayableGame(room.game) && !room.finishedAt && room.role && room.role !== 'host' && room.inMatch && matchOpened.current !== room.matchId) {
       if (route.page === 'room') {
         matchOpened.current = room.matchId;
         navigate(gamePath(room.game, 'play', 'online'));
@@ -158,13 +160,13 @@ function App() {
   }
 
   function enterRoomGame() {
-    if (room.started ? room.inMatch : room.start()) navigate(gamePath(room.game, 'play', 'online'));
+    if (isPlayableGame(room.game) && (room.started ? room.inMatch : room.start())) navigate(gamePath(room.game, 'play', 'online'));
   }
 
   function rejoinRoom() {
-    const saved = room.guestRoom;
+    const saved = savedRoom;
     if (!saved) return;
-    if (room.code === saved.code && room.state === 'connected' && room.started) {
+    if (isPlayableGame(room.game) && room.code === saved.code && room.state === 'connected' && room.started) {
       navigate(gamePath(room.game, 'play', 'online'));
     } else {
       room.join(saved.code);
@@ -207,7 +209,7 @@ function App() {
       case 'games':
         return <CatalogPage home={route.page === 'home'} navigate={navigate} favorites={profile.profile?.favorites ?? []}
           disableFavorite={!apiAvailable || profile.status === 'loading' || favoriteBusy} favoriteError={favoriteError}
-          onFavorite={toggleFavorite} rejoin={apiAvailable && room.guestRoom ? { room: room.guestRoom, resume: rejoinRoom } : undefined} />;
+          onFavorite={toggleFavorite} rejoin={apiAvailable && savedRoom ? { room: savedRoom, resume: rejoinRoom } : undefined} />;
       case 'profile':
       case 'publicProfile':
         return <ProfilePage own={route.page === 'profile'} id={route.profileId} model={profile} friends={friends} navigate={navigate}
@@ -217,7 +219,7 @@ function App() {
           }} />;
       case 'friends':
         return <FriendsPage model={friends} navigate={navigate} openProfile={() => setEditName(true)} follow={target => {
-          if (room.code === target.code && room.state === 'connected' && room.started) {
+          if (isPlayableGame(room.game) && room.code === target.code && room.state === 'connected' && room.started) {
             navigate(gamePath(room.game, 'play', 'online'));
             return;
           }
@@ -282,7 +284,7 @@ function App() {
               record={online && apiAvailable && profile.profile && !room.testMatch ? profile.record : undefined} />
           </Suspense>;
         }
-        if (id === 'startrail') {
+        if (id === 'startrail' && StartrailPage) {
           const coop = online && room.startrail && room.role ? { ...room, startrail: room.startrail, role: room.role } : undefined;
           if (online && !coop) return <p role="status">{t('loading')}</p>;
           return <Suspense fallback={<div className="surface stage-loading" role="status">{t('loading')}</div>}>
@@ -414,6 +416,7 @@ function App() {
             <a href="https://github.com/artrointel/Noriverse">{t('sourceCode')}</a>
             <a href={licenseUrl} target="_blank" rel="noopener">{t('license')}</a>
             {import.meta.env.DEV && <a href="/dev/burger-cards/" target="_blank" rel="noopener">{language === 'ko' ? '버거 밸런스' : 'Burger balance'}</a>}
+            {import.meta.env.DEV && <a href="/dev/startrail-weapons/" target="_blank" rel="noopener">{language === 'ko' ? '별길 무기 밸런스' : 'Startrail balance'}</a>}
           </nav>
         </div>
         <div className="site-width footer-meta"><small>© {new Date().getFullYear()} Noriverse</small></div>

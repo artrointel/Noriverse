@@ -1,7 +1,9 @@
+const audioRoot = (import.meta.env?.BASE_URL ?? '/') + 'src/assets/startrail/audio/';
+
 export const startrailTracks = {
-  beneathIce: new URL('../../assets/startrail/audio/beneath-the-ice.mp3', import.meta.url).href,
-  unansweredBeacons: new URL('../../assets/startrail/audio/unanswered-beacons.mp3', import.meta.url).href,
-  frozenWindow: new URL('../../assets/startrail/audio/the-frozen-window.mp3', import.meta.url).href,
-  underTheFloor: new URL('../../assets/startrail/audio/something-under-the-floor.mp3', import.meta.url).href,
+  beneathIce: audioRoot + 'beneath-the-ice.mp3',
+  unansweredBeacons: audioRoot + 'unanswered-beacons.mp3',
+  frozenWindow: audioRoot + 'the-frozen-window.mp3',
+  underTheFloor: audioRoot + 'something-under-the-floor.mp3',
 };
 export type StartrailTrack = keyof typeof startrailTracks;

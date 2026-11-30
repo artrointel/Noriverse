@@ -6,7 +6,7 @@ import { profileIdPattern } from '../../../../packages/protocol/profile.ts';
 import { isExplorerId } from '../../../../packages/protocol/explorers.ts';
 import type { ExplorerId } from '../../../../packages/protocol/explorers.ts';
 import type { RoomActivity } from '../../../../packages/protocol/rooms.ts';
-import { isCatalogGameId } from '../../../../packages/protocol/games.ts';
+import { isPlayableGame } from './game-catalog.ts';
 import type { CatalogGameId, GameId } from '../../../../packages/protocol/games.ts';
 import { routeHref, usesHashRoutes } from './route-href.ts';
 export { routeHref } from './route-href.ts';
@@ -38,7 +38,7 @@ export function readRoute(url: URL) {
   if (section === 'characters' && !step && isExplorerId(id)) return { page: 'explorer', characterId: id } as const;
   if (section === 'profiles' && id && !step && profileIdPattern.test(id)) return { page: 'publicProfile', profileId: id } as const;
   if (section === 'games' && !id) return { page: 'games' } as const;
-  if (section === 'games' && isCatalogGameId(id) && !extra) {
+  if (section === 'games' && isPlayableGame(id) && !extra) {
     if (!step) return { page: 'detail', id } as const;
     if (step === 'setup' || step === 'play') return { page: step, id, online } as const;
   }

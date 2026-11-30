@@ -63,9 +63,12 @@ export const patrols = [
   { ...grid(33.05, 11.05), kind: 'boar' },
 ] satisfies (Point & { kind: EnemyKind })[];
 export const waves = [
-  { at: .6, kinds: ['starTick', 'starTick', 'coralHopper'] },
-  { at: 4.5, kinds: ['scout', 'rimeSkitter'] },
-  { at: 9, kinds: ['boar', 'starTick', 'mite'] },
+  { at: .6, kinds: ['starTick', 'starTick', 'coralHopper', 'mite'] },
+  { at: 4.5, kinds: ['coralHopper', 'coralHopper', 'rimeSkitter', 'grub'] },
+  { at: 9, kinds: ['boar', 'starTick', 'mite', 'rimeSkitter'] },
+  { at: 13, kinds: ['starTick', 'starTick', 'coralHopper', 'grub'] },
+  { at: 18, kinds: ['rimeSkitter', 'mite', 'boar', 'coralHopper'] },
+  { at: 22, kinds: ['coralHopper', 'coralHopper', 'starTick', 'grub'] },
 ] satisfies { at: number; kinds: EnemyKind[] }[];
 
 const floorAreas = [
@@ -118,7 +121,7 @@ export const balance = {
     crate: { hp: 4, width: 30, height: 30, mass: 1.65, anchored: false, color: '#adcad3' },
     crystal: { hp: 3, width: 22, height: 14, mass: 2, anchored: true, color: '#86ebff' },
   },
-  relay: { radius: 31, puzzleSize: 4, defenseRadius: 135, duration: 13 },
+  relay: { radius: 31, puzzleSize: 4, defenseRadius: 135, duration: 26 },
   attacks: {
     boar: { style: 'dash', range: 125, windup: .78, duration: .43, recovery: 1.1, speed: 5.6 },
     grub: { style: 'dash', range: 87, windup: .48, duration: .32, recovery: .95, speed: 4.8 },

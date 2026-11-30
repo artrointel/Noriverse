@@ -3,6 +3,10 @@ import type { BulletSpec, Magazine } from './gear.ts';
 import { blockerClearance, distance, onRay, rayDistance, walkable } from './outpost.ts';
 import type { Box, Point } from './outpost.ts';
 
+export { supportKinds } from './loadout.ts';
+export type { SupportKind } from './loadout.ts';
+import type { SupportKind } from './loadout.ts';
+
 const machineGun = { damage: 1, impulse: 1.45, color: '#ffdfa5' };
 const droneGun = { damage: 1, impulse: .8, color: '#9cf7df' };
 export const supportSpecs = {
@@ -11,13 +15,15 @@ export const supportSpecs = {
   drone: { name: '드론', range: 108, accuracy: .87, radius: 9, boot: .46, speed: 720, impact: droneGun, interval: .34, capacity: 12, magazines: 4, reload: .86,
     duration: 24, recharge: 38, secondsPerDamage: .7, leash: 132, speedPerSecond: 220 },
   flare: { name: '조명탄', capacity: 12, duration: 180, radius: 115 },
+  ammo: { name: '탄약보급상자', uses: 4, reach: 35 },
+  life: { name: '생명유지장치', capacity: 3, duration: 15, healPerSecond: .05, radius: 76 },
+  armor: { name: '방어복', reduction: .30 },
 } as const;
 
 const devices = ['turret', 'drone'] as const;
-export const supportKinds = [...devices, 'flare'] as const;
 export const targetAlertSeconds = .48;
-export type SupportKind = typeof supportKinds[number];
 export type Device = typeof devices[number];
+export type SupplyField = Point & ({ kind: 'ammo'; uses: number } | { kind: 'life'; until: number });
 type ShootTarget = Point & { active?: boolean };
 export type Emplacement = Point & {
   kind: Device; hitUntil: number; readyAt: number; heading: number; firedAt: number;
@@ -83,11 +89,13 @@ export class SupportGear {
 
   constructor(onFloor = walkable) { this.onFloor = onFloor; this.refill(); }
 
+  equip(kind: SupportKind) { this.selected = kind; this.refill(); }
+
   refill() {
     refillMagazine(this.turretAmmo, supportSpecs.turret);
     refillMagazine(this.droneAmmo, supportSpecs.drone);
     for (const kind of devices) this.charge[kind] = supportSpecs[kind].duration;
-    this.stock = supportSpecs.flare.capacity;
+    this.stock = this.selected === 'life' ? supportSpecs.life.capacity : this.selected === 'ammo' ? 1 : supportSpecs.flare.capacity;
   }
 
   chargeRatio(kind: Device) { return this.charge[kind] / supportSpecs[kind].duration; }
@@ -122,7 +130,7 @@ export class SupportGear {
       this.trail = [{ x: player.x, y: player.y }];
       return true;
     }
-    if (this.stock <= 0) return false;
+    if (this.selected !== 'flare' || this.stock <= 0) return false;
     const to = clearPath(player, aim, blockers, 7);
     if (!canLand(to, blockers, 3, this.onFloor)) return false;
     this.flares.push({ from: { x: player.x, y: player.y }, to, fromAt: time,

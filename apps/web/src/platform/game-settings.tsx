@@ -24,14 +24,14 @@ export function GameFeature({ game, heading, children }: { game: GameId; heading
   const { t } = useTranslation();
   const entry = games[game];
   return <section className="match-feature" aria-label={heading}>
-    <div className="match-feature-cover" key={game}>
+    {entry.art && <div className="match-feature-cover" key={game}>
       <img src={entry.art} alt="" width="880" height="587" decoding="async" />
       <div className="match-feature-copy">
         <div className="game-tags"><span>{t(entry.category)}</span><span>{t(entry.players)}</span></div>
         <h2>{t(game)}</h2>
         <p>{t(entry.description)}</p>
       </div>
-    </div>
+    </div>}
     {children}
   </section>;
 }

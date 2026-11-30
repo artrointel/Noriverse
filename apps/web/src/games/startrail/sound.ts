@@ -46,6 +46,7 @@ export function createOutpostAudio(effectsOnly = false) {
   let context: AudioContext | undefined, effectsGain: GainNode | undefined, masterGain: GainNode | undefined;
   let music: HTMLAudioElement | undefined, musicGain: GainNode | undefined, musicSource: MediaElementAudioSourceNode | undefined;
   let samples: AudioBuffer | undefined, loading: Promise<AudioBuffer | undefined> | undefined;
+  let resuming: Promise<void> | undefined;
   let lastTrack: string | undefined, active = false, muted = preferenceMuted();
   let round = 0;
   const voices = new Set<AudioBufferSourceNode>();
@@ -80,7 +81,7 @@ export function createOutpostAudio(effectsOnly = false) {
 
   function unlock() {
     if (!context) {
-      context = new AudioContext();
+      try { context = new AudioContext(); } catch { return; }
       masterGain = context.createGain();
       masterGain.connect(context.destination);
       effectsGain = context.createGain();
@@ -91,7 +92,9 @@ export function createOutpostAudio(effectsOnly = false) {
       effectsGain.connect(limiter).connect(masterGain);
       updateVolume();
     }
-    if (context.state !== 'running') void context.resume().catch(() => {});
+    if (context.state !== 'running' && !resuming) {
+      resuming = context.resume().catch(() => {}).finally(() => { resuming = undefined; });
+    }
     startTrack();
     if (!loading) {
       const audio = context;
@@ -157,9 +160,9 @@ export function createOutpostAudio(effectsOnly = false) {
     const dy = position && listener ? position.y - listener.y : 0;
     const amplitude = (volume[cue] ?? .69) * strength * Math.max(0, 1 - Math.hypot(dx, dy) / 320);
     if (amplitude <= .01) return;
-    const requestedRound = round, requestedAt = audio.currentTime;
+    const requestedRound = round, requestedAt = performance.now();
     const start = (buffer?: AudioBuffer) => {
-      if (!buffer || muted || round !== requestedRound || audio.state !== 'running' || audio.currentTime - requestedAt > .16) return;
+      if (!buffer || muted || round !== requestedRound || audio.state !== 'running' || performance.now() - requestedAt > 350) return;
       const voice = audio.createBufferSource();
       voice.buffer = buffer;
       voice.playbackRate.value = pitch ?? (.95 + Math.random() * .10);
@@ -173,7 +176,7 @@ export function createOutpostAudio(effectsOnly = false) {
       voice.start(0, offset, duration);
     };
     if (samples && audio.state === 'running') start(samples);
-    else void loading?.then(start);
+    else void Promise.all([samples ?? loading, resuming]).then(([buffer]) => start(buffer));
   }
 
   return {
@@ -207,7 +210,7 @@ export function createOutpostAudio(effectsOnly = false) {
       muted = value;
       updateVolume();
       if (muted) { stopTrack(); for (const kind of devices.keys()) stopDevice(kind); }
-      else unlock();
+      else if (context) unlock();
     },
     reload(stage: number, heavy: boolean) {
       play(reloadCues[stage], undefined, undefined, .76, heavy ? .88 : 1);

@@ -1,4 +1,4 @@
-export const roomCapacity = { omok: 2, physics: 4, othello: 2, chess: 2, sichuan: 4, memory: 4, sketch: 4, liar: 4, slime: 4, mole: 4, burger: 8, startrail: 2 } as const;
+export const roomCapacity = { omok: 2, physics: 4, othello: 2, chess: 2, sichuan: 4, memory: 4, sketch: 4, liar: 4, slime: 4, mole: 4, burger: 8, startrail: 4 } as const;
 export type GameId = keyof typeof roomCapacity;
 const burgerModes = ['race', 'coop', 'teams'] as const;
 export type BurgerMode = typeof burgerModes[number];
@@ -7,7 +7,8 @@ export const roomPlayerCapacity = (game: GameId, burgerMode?: BurgerMode) =>
   game === 'burger' && burgerMode !== 'teams' ? 4 : roomCapacity[game];
 export const gameIds = Object.freeze(Object.keys(roomCapacity) as GameId[]);
 export type CatalogGameId = GameId;
-export const catalogGameIds: readonly CatalogGameId[] = gameIds;
+const publicGameIds = Object.freeze(gameIds.filter(game => game !== 'startrail'));
+export const catalogGameIds = (development: boolean): readonly CatalogGameId[] => development ? gameIds : publicGameIds;
 export const minimumRoomPlayers = (game: GameId) => game === 'liar' ? 3 : 2;
 export const isOnlineOnlyGame = (game: GameId) => game === 'liar';
 export const isTilePuzzle = (game: GameId) => game === 'sichuan' || game === 'memory';

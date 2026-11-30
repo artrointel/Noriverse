@@ -5,6 +5,7 @@ import { defaultPixelStep, maxPixelStep, screen } from './games/startrail/outpos
 import { startrailMaxFps } from './games/startrail/round.ts';
 import type { IndirectMode } from './games/startrail/gi.ts';
 import type { ShadowMode } from './games/startrail/shadow.ts';
+import { createFullscreenController } from './platform/fullscreen.ts';
 import { routeHref } from './platform/route-href.ts';
 import './startrail.css';
 
@@ -30,6 +31,7 @@ const game = new Phaser.Game({
   clearBeforeRender: false,
   disableContextMenu: true,
   audio: { noAudio: true },
+  input: { activePointers: 3 },
   scale: { mode: Phaser.Scale.NONE },
   fps: { limit: startrailMaxFps, smoothStep: false },
   physics: { default: 'matter', matter: { gravity: { x: 0, y: 0 }, autoUpdate: false } },
@@ -58,6 +60,11 @@ const volume = document.querySelector<HTMLInputElement>('#volume')!;
 const volumeValue = document.querySelector<HTMLOutputElement>('#volume-value')!;
 const sound = document.querySelector<HTMLButtonElement>('#sound')!;
 const fullscreen = document.querySelector<HTMLButtonElement>('#fullscreen')!;
+const restoreView = document.querySelector<HTMLButtonElement>('#restore-view')!;
+if (storyLanguage === 'en') {
+  fullscreen.textContent = 'Fullscreen';
+  document.querySelector('.startrail-rotate-hint')!.textContent = 'Rotate your device to play in landscape.';
+}
 const explorer = document.querySelector<HTMLSelectElement>('#explorer')!;
 const expeditionAlly = document.querySelector<HTMLInputElement>('#expedition-ally')!;
 const trainingDummy = document.querySelector<HTMLInputElement>('#training-dummy')!;
@@ -129,13 +136,16 @@ function changeVolume() {
   scene.setVolume(Number(volume.value));
 }
 
-function updateFullscreen() {
-  const expanded = document.fullscreenElement === shell || shell.dataset.fill === 'true';
-  fullscreen.textContent = expanded ? '전체 화면 나가기' : '전체 화면';
+const fullscreenController = createFullscreenController(shell, mode => {
+  const expanded = Boolean(mode);
+  if (mode) shell.dataset.fullscreen = mode;
+  else delete shell.dataset.fullscreen;
+  restoreView.hidden = !expanded;
+  restoreView.textContent = storyLanguage === 'ko' ? '전체 화면 나가기' : 'Exit fullscreen';
   fullscreen.setAttribute('aria-pressed', String(expanded));
   viewScale.disabled = expanded;
   viewAuto.disabled = expanded;
-}
+}, { landscape: true });
 
 let pixelDensity = window.devicePixelRatio;
 
@@ -181,30 +191,13 @@ volume.addEventListener('input', changeVolume);
 sound.setAttribute('aria-pressed', String(scene.isMuted()));
 sound.addEventListener('click', () => {
   scene.setMuted(!scene.isMuted());
+  if (!scene.isMuted()) scene.unlockAudio();
   sound.setAttribute('aria-pressed', String(scene.isMuted()));
 });
-document.addEventListener('fullscreenchange', updateFullscreen);
-fullscreen.addEventListener('click', async () => {
-  if (document.fullscreenElement === shell) {
-    await document.exitFullscreen();
-  } else if (shell.dataset.fill === 'true') {
-    delete shell.dataset.fill;
-  } else {
-    try {
-      if (!shell.requestFullscreen) throw new Error('Fullscreen is unsupported');
-      await shell.requestFullscreen();
-    } catch {
-      shell.dataset.fill = 'true';
-    }
-  }
-  updateFullscreen();
+for (const button of [fullscreen, restoreView]) button.addEventListener('click', () => {
+  scene.unlockAudio();
+  void fullscreenController.toggle();
   game.canvas?.focus({ preventScroll: true });
-});
-window.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && shell.dataset.fill === 'true') {
-    delete shell.dataset.fill;
-    updateFullscreen();
-  }
 });
 changeScale(true);
 changePixelSize();

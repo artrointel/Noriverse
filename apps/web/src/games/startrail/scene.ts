@@ -10,9 +10,7 @@ import enemiesUrl from '../../assets/startrail/outpost-enemies.png';
 import fallenUrl from '../../assets/startrail/outpost-fallen.png';
 import swarmUrl from '../../assets/startrail/swarm.png';
 import setpiecesUrl from '../../assets/startrail/outpost-setpieces.png';
-import outpostUrl from '../../assets/startrail/outpost.png';
-import floorTilesUrl from '../../assets/startrail/outpost-floor.jpg';
-import muralUrl from '../../assets/startrail/outpost-1-1.jpg';
+import outpostUrl from '../../assets/startrail/expedition-props.png';
 import weaponsUrl from '../../assets/startrail/weapons.png';
 import armoryUrl from '../../assets/startrail/outpost-armory.png';
 import soloriArmedUrl from '../../assets/startrail/solori-armed.png';
@@ -21,24 +19,22 @@ import kommiUrl from '../../assets/startrail/kommi-crew.png';
 import kommiArmedUrl from '../../assets/startrail/kommi-armed.png';
 import handsUrl from '../../assets/startrail/explorer-hands.png';
 import devicesUrl from '../../assets/startrail/outpost-devices.png';
+import cruiserUrl from '../../assets/startrail/cruiser.jpg';
+import armoryBackgroundUrl from '../../assets/startrail/cruiser-armory.jpg';
+import storesBackgroundUrl from '../../assets/startrail/cruiser-stores.jpg';
+import type { Role } from '../../../../../packages/protocol/rooms.ts';
+import equipmentUrl from '../../assets/startrail/expedition-equipment.png';
 import dummyUrl from '../../assets/startrail/medical-dummy.webp';
 import outpostComicUrl from '../../assets/startrail/comic-outpost.jpg';
 import observatoryComicUrl from '../../assets/startrail/comic-observatory.jpg';
-import observatoryTilesUrl from '../../assets/startrail/observatory-tiles.jpg';
 import residentUrl from '../../assets/startrail/observatory-resident.png';
 import observatorySetpiecesUrl from '../../assets/startrail/observatory-setpieces.png';
 import auroraComicUrl from '../../assets/startrail/comic-aurora.jpg';
-import auroraTilesUrl from '../../assets/startrail/aurora-tiles.jpg';
 import auroraSetpiecesUrl from '../../assets/startrail/aurora-setpieces.png';
 import debrisComicUrl from '../../assets/startrail/comic-debris.jpg';
-import debrisTilesUrl from '../../assets/startrail/debris-tiles.jpg';
 import debrisSetpiecesUrl from '../../assets/startrail/debris-setpieces.png';
-import debrisSceneryUrl from '../../assets/startrail/debris-scenery.png';
-import greenhouseUrl from '../../assets/startrail/debris-greenhouse.jpg';
-import salvageUrl from '../../assets/startrail/debris-salvage.jpg';
-import observationUrl from '../../assets/startrail/debris-observation.jpg';
 import { dispersedHeading, finishReload, knife, knifeSwingDirection, makeGun, medical, refillMagazine, reloadStages, slots, startReload, swapDuration, weapons } from './gear.ts';
-import type { Bullet, BulletSpec, Gun, Impact, Slot, SpentMetal, WeaponSwap } from './gear.ts';
+import type { Bullet, BulletSpec, Gun, Impact, Slot, SpentMetal, Weapon, WeaponSwap } from './gear.ts';
 import { balance, blockerClearance, defaultPixelStep, distance, maxPixelStep, onRay, pulseLightDuration, rayDistance, screen } from './outpost.ts';
 import type { Box, EnemyKind, ExplorerKind, MapMode, Point } from './outpost.ts';
 import { expeditionStages, nextStage, outpostStage, requiredStationsRemaining } from './expedition-maps.ts';
@@ -49,7 +45,7 @@ import { StoryIntro } from './story.ts';
 import { LayerFade, SceneFade } from './scene-fade.ts';
 import { powerTransfer } from './power-transfer.ts';
 import { routeSignal } from './route-signal.ts';
-import { makeOutpostRenderer, restartArea } from './render.ts';
+import { makeCruiserRenderer, makeOutpostRenderer, restartArea } from './render.ts';
 import { cameraView, maxCameraSpan, playerHitFeedback, projectToScreen, projectToWorld } from './camera.ts';
 import { createIndirectLighting } from './gi.ts';
 import type { LightingOptions } from './gi.ts';
@@ -57,27 +53,34 @@ import type { ActorArt, EnemyBolt, Frame, MuzzleLight, Phase, ResidentArt, Spark
 import { createOutpostAudio, deviceVolume } from './sound.ts';
 import { piecePuzzle } from './puzzle.ts';
 import type { ChallengeFeedback, InteractionChallenge } from './challenge.ts';
-import { flarePoseAt, SupportGear, supportKinds, supportSpecs, turretSite } from './support.ts';
-import type { Emplacement, Flare } from './support.ts';
+import { flarePoseAt, SupportGear, supportSpecs, turretSite } from './support.ts';
+import type { Emplacement, Flare, SupplyField } from './support.ts';
 import { distanceToLight, flashlightLevel } from './visibility.ts';
-import { activeStatuses, applyStatus, rollCombatStatus, shortenStatuses, statusModifiers, tickStatuses } from './status.ts';
+import { activeStatuses, applyStatus, rollCombatStatus, rollStatus, shortenStatuses, statusModifiers, tickStatuses } from './status.ts';
 import type { BlockingStatus, Statuses } from './status.ts';
-import { gunArt, heldPose, supportPose } from './weapon-pose.ts';
-import { isHudPointer } from './reticle.ts';
+import { applyWeaponTuning, readWeaponTuning, tuningStorageKey } from './weapon-table.ts';
+import { weaponPose, heldPose, supportPose } from './weapon-pose.ts';
+import { drawGamePointer, isHudPointer } from './reticle.ts';
 import { createSpriteShadows } from './shadow.ts';
 import { combineBlockers, indexBlockers } from './raycast-grid.ts';
 import type { ShadowMode } from './shadow.ts';
 import { pilotKeys } from './coop.ts';
-import type { CoopSceneLink, ExpeditionFrame, ExpeditionWorld, PilotFrame, PilotInput, VisualGear } from './coop.ts';
+import { StartrailTouchControls } from './touch-controls.ts';
+import type { CoopSceneLink, ExpeditionFrame, ExpeditionWorld, PilotFrame, PilotInput, VisualGear, WeaponMount } from './coop.ts';
+import { cruiserBerths, cruiserCache, cruiserTargets, cruiserWalkable, cruiserWalls, cruiserWorld, deckMenuChoice, drawCruiserHud, sectionNearby } from './cruiser.ts';
+import type { DeckSection, DeckSelection } from './cruiser.ts';
+import { defaultLoadout } from './loadout.ts';
+import type { DeckCommand, Loadout } from './loadout.ts';
 import { alternateExplorer } from './round.ts';
-import type { StartrailSettings } from './round.ts';
+import type { StartrailSettings, StartrailStage } from './round.ts';
 import { sceneText } from './labels.ts';
 import type { SceneMessage } from './labels.ts';
 
 const timestep = 1 / 60;
 const steeringAngles = [0, .67, -.67, 1.26, -1.26];
 const TAU = Math.PI * 2;
-const keys = ['W', 'A', 'S', 'D', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'E', 'R', 'F', 'ALT', 'Q', 'ONE', 'TWO', 'THREE', 'ESC', 'TAB', 'ENTER'] as const;
+const sortieStages = Object.values(expeditionStages);
+const keys = ['W', 'A', 'S', 'D', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'E', 'R', 'F', 'ALT', 'Q', 'ESC', 'TAB', 'ENTER'] as const;
 type Keys = Record<typeof keys[number], Phaser.Input.Keyboard.Key>;
 type Body = Phaser.Physics.Matter.Image;
 type Enemy = {
@@ -94,11 +97,14 @@ type Prop = { body: Body; kind: PropKind; hp: number; hitUntil: number };
 type Fallen = Omit<ActorArt, 'kind' | 'fallen'> & { kind: EnemyKind; at: number; knockback: Point };
 type Bolt = EnemyBolt & { source: Enemy; speed: number; left: number };
 type Trigger = { held: boolean; tapped: boolean };
-type Slash = { heading: number; startedAt: number; struck: boolean; direction: 1 | -1 };
+type Slash = { weapon?: Weapon; heading: number; startedAt: number; struck: boolean; direction: 1 | -1 };
 type ChallengeSession = { game: InteractionChallenge; location: Point; reach: number; solve: () => void };
 type Roll = { stage: 'moving'; heading: number; origin: Point; startedAt: number }
   | { stage: 'recovering'; heading: number; startedAt: number };
 type Resident = { body: Body; state: ResidentArt['state']; hiding: boolean; moving: boolean; trail: Point[] };
+type FieldWeapon = 'orb' | 'bounce' | 'grenade' | 'frostTrap';
+type FieldShot = Point & { weapon: FieldWeapon; owner: Pilot; heading: number; born: number; next: number;
+  target?: Point; rising: number; lastHit?: Enemy };
 type ExpeditionProgress = { time: number; kills: number };
 type Pilot = Ally & {
   actionTime: number; flashlightOn: boolean; healthBar?: Phaser.Time.TimerEvent;
@@ -106,10 +112,12 @@ type Pilot = Ally & {
   lastHit?: { time: number; heading: number; healthFraction: number };
   blockedStatus?: { kind: BlockingStatus; time: number }; blockedMovement: boolean;
   roll?: Roll; rollRequested: boolean; gaitDistance: number; walkFrame?: number;
-  guns: Record<Slot, Gun>; triggers: Record<Slot, Trigger>; selected: Slot; swap?: WeaponSwap;
+  gear: SupportGear; guns: Record<Slot, Gun>; triggers: Record<Slot, Trigger>; selected: Slot; swap?: WeaponSwap;
   turretHold: number; turretDeploy?: { heading: number; time: number; point: Point };
   slash?: Slash; knifeEquipped: boolean; lastSlash?: { at: number; direction: Slash['direction'] };
 };
+
+const isPilot = (actor: Ally): actor is Pilot => 'gear' in actor;
 
 export type OutpostIntegration = {
   settings: StartrailSettings; coop?: CoopSceneLink;
@@ -117,19 +125,29 @@ export type OutpostIntegration = {
   finish: (success: boolean) => void; stageChanged: (stage: ExpeditionMap['id']) => void;
 };
 
-function freshPilot(body: Body, kind: ExplorerKind): Pilot {
+function freshPilot(body: Body, kind: ExplorerKind, walkable: ExpeditionMap['walkable'], loadout = defaultLoadout): Pilot {
+  const gear = new SupportGear(walkable);
+  gear.equip(loadout.support);
   return { body, kind, aim: 0, statuses: {}, hp: balance.player.health, invulnerableUntil: 0,
     actionTime: 0, flashlightOn: true, blockedMovement: false, rollRequested: false, gaitDistance: 0,
-    guns: { primary: makeGun('pulse'), sidearm: makeGun('scout') }, selected: 'primary',
+    gear, guns: { primary: makeGun(loadout.primary), sidearm: makeGun(loadout.sidearm) }, selected: 'primary',
     triggers: { primary: { held: false, tapped: false }, sidearm: { held: false, tapped: false } },
     turretHold: 0, knifeEquipped: false };
 }
 
+import surfaceTerrainUrl from '../../assets/startrail/terrain/surface.webp';
+import cavernTerrainUrl from '../../assets/startrail/terrain/cavern.webp';
+import auroraTerrainUrl from '../../assets/startrail/terrain/aurora.webp';
+import stationTerrainUrl from '../../assets/startrail/terrain/station.webp';
+import terrainRoofsUrl from '../../assets/startrail/terrain/shapes.webp';
+import terrainLandmarksUrl from '../../assets/startrail/terrain/landmarks.webp';
+import terrainLampsUrl from '../../assets/startrail/terrain/lamps.webp';
+
 const stageTextures = {
-  '1-1': { tiles: floorTilesUrl, comic: outpostComicUrl },
-  '1-2': { tiles: observatoryTilesUrl, comic: observatoryComicUrl, fixtures: observatorySetpiecesUrl },
-  '1-3': { tiles: auroraTilesUrl, comic: auroraComicUrl, fixtures: auroraSetpiecesUrl },
-  '1-4': { tiles: debrisTilesUrl, comic: debrisComicUrl, fixtures: debrisSetpiecesUrl },
+  '1-1': { tiles: surfaceTerrainUrl, comic: outpostComicUrl },
+  '1-2': { tiles: cavernTerrainUrl, comic: observatoryComicUrl, fixtures: observatorySetpiecesUrl },
+  '1-3': { tiles: auroraTerrainUrl, comic: auroraComicUrl, fixtures: auroraSetpiecesUrl },
+  '1-4': { tiles: stationTerrainUrl, comic: debrisComicUrl, fixtures: debrisSetpiecesUrl },
 };
 const greenhousePower = {
   title: '온실 순환 복구', labels: ['흡입', '순환', '정화'],
@@ -151,6 +169,7 @@ const cargoClampEn = {
 };
 
 const airFriction = .11;
+const relayRush = new Set<EnemyKind>(['starTick', 'coralHopper', 'rimeSkitter', 'mite', 'grub', 'boar']);
 const enemyColors = { mite: '#9af2e1', boar: '#c6bcff', scout: '#ffb28a', sentinel: '#c9e786', spore: '#a6e9ff', grub: '#ccd3ff',
   starTick: '#ffe384', coralHopper: '#ffab98', rimeSkitter: '#c5d9ff' } as const;
 
@@ -181,18 +200,30 @@ export class OutpostScene extends Phaser.Scene {
     if (integrated) {
       this.explorer = integrated.settings.explorer;
       this.bringAlly = integrated.settings.companion && !integrated.coop;
-      if (integrated.coop) this.stage = expeditionStages[integrated.coop.stage()];
+      if (integrated.coop) {
+        this.stage = expeditionStages[integrated.coop.stage()];
+        this.inCruiser = integrated.coop.mode() === 'cruiser';
+        this.restoreCrewLoadouts(integrated.coop);
+      }
     }
+    if (!integrated?.coop && import.meta.env.DEV) {
+      try { Object.assign(weapons, applyWeaponTuning(readWeaponTuning(JSON.parse(localStorage.getItem(tuningStorageKey) ?? '{}')))); }
+      catch { Object.assign(weapons, applyWeaponTuning()); }
+    } else Object.assign(weapons, applyWeaponTuning());
   }
 
   private keyboard!: Keys;
+  private readonly touch = new StartrailTouchControls();
+  private readonly coarsePointer = matchMedia('(pointer: coarse)');
+  private usingTouch = false;
+  private deckSelected?: DeckSelection;
+  private deckFeedback?: { point: Point; at: number };
+  private get showTouchControls() { return this.coarsePointer.matches || this.usingTouch; }
   private explorer: ExplorerKind = 'solori';
   private lead!: Pilot;
   private pilot!: Pilot;
-  private partner?: Pilot;
-  private partnerFlow?: EnemyFlow;
-  private dronePilot?: Pilot;
-  private guestAim?: Point;
+  private teammates: { role: Role; pilot: Pilot; flow: EnemyFlow }[] = [];
+  private remoteAim?: Point;
   private externalPause = false;
   private lastNetworkSend = -Infinity;
   private remoteFrame?: ExpeditionFrame;
@@ -201,7 +232,9 @@ export class OutpostScene extends Phaser.Scene {
   private pressed = 0;
   private get remoteView() { return this.integrated?.coop?.host === false; }
   private get ownChallenge() { return this.pilot === this.lead ? this.activeChallenge : undefined; }
-  private get otherPilot() { return this.pilot === this.lead ? this.ally : this.lead; }
+  private get localSeat() { const link = this.integrated?.coop; return link ? Math.max(0, link.players.indexOf(link.role)) : 0; }
+  private get worldBounds() { return this.inCruiser ? cruiserWorld : this.stage.world; }
+  private get walkable() { return this.inCruiser ? cruiserWalkable : this.stage.walkable; }
   private get live() { return !this.externalPause && (!this.integrated || this.integrated.started()); }
   private renderOutpost!: ReturnType<typeof makeOutpostRenderer>;
   private readonly shadows = createSpriteShadows();
@@ -209,6 +242,10 @@ export class OutpostScene extends Phaser.Scene {
   private lighting: LightingOptions = { mode: 'cascades', directStrength: .50, strength: .40, preview: false };
   private shadowMode: ShadowMode = 'auto';
   private stage: ExpeditionMap = outpostStage;
+  private inCruiser = true;
+  private deckMenu?: DeckSection;
+  private deckCommand?: DeckCommand;
+  private crewLoadouts: Loadout[] = Array.from({ length: 4 }, () => ({ ...defaultLoadout }));
   private previousStage?: ExpeditionProgress;
   private story?: StoryIntro;
   private showIntro = true;
@@ -236,10 +273,11 @@ export class OutpostScene extends Phaser.Scene {
   private traces: Trace[] = [];
   private sparks: Spark[] = [];
   private bullets: Bullet[] = [];
+  private fieldShots: FieldShot[] = [];
   private spentMetal: SpentMetal[] = [];
   private fallen: Fallen[] = [];
   private bolts: Bolt[] = [];
-  private rings: { x: number; y: number; radius: number; life: number }[] = [];
+  private rings: Frame['rings'] = [];
   private supplies = new Set<Point>();
   private pixelStep: number = defaultPixelStep;
   private phase: Phase = 'approach';
@@ -252,7 +290,11 @@ export class OutpostScene extends Phaser.Scene {
   private accumulator = 0;
   private readonly reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   private groundArms: (Point & { gun: Gun })[] = [];
-  private support = new SupportGear();
+  private get support() { return this.pilot.gear; }
+  private get pilots() { return [this.lead, ...this.teammates.map(({ pilot }) => pilot)]; }
+  private get activeDevices() { return this.pilots.flatMap(({ gear }) => [gear.turret, gear.drone].filter((unit): unit is Emplacement => !!unit)); }
+  private get activeFlares() { return this.pilots.flatMap(({ gear }) => gear.flares); }
+  private supportFields: SupplyField[] = [];
   private readonly flareBodies = new Map<Flare, Body>();
   private relayPuzzle?: InteractionChallenge;
   private activeChallenge?: ChallengeSession;
@@ -267,6 +309,11 @@ export class OutpostScene extends Phaser.Scene {
 
   preload() {
     this.load.image('crew', crewUrl);
+    this.load.image('weapons', weaponsUrl);
+    this.load.image('armory', armoryUrl);
+    this.load.image('kommi', kommiUrl);
+    this.load.image('devices', devicesUrl);
+    this.load.image('expedition-equipment', equipmentUrl);
     this.load.image('solori-locomotion', locomotionUrl);
     this.load.image('solori-vertical', verticalSoloriUrl);
     this.load.image('monsters-vertical', verticalMonstersUrl);
@@ -278,29 +325,26 @@ export class OutpostScene extends Phaser.Scene {
     this.load.image('outpost-swarm', swarmUrl);
     this.load.image('outpost-setpieces', setpiecesUrl);
     this.load.image('outpost', outpostUrl);
+    this.load.image('solori-armed', soloriArmedUrl);
+    this.load.image('kommi-armed', kommiArmedUrl);
+    this.load.image('explorer-hands', handsUrl);
+    this.load.image('medical-dummy', dummyUrl);
+    if (this.inCruiser) {
+      this.load.image('cruiser', cruiserUrl);
+      this.load.image('cruiser-armory', armoryBackgroundUrl);
+      this.load.image('cruiser-stores', storesBackgroundUrl);
+      return;
+    }
     const id = this.stage.id;
     const art = stageTextures[id];
     this.load.image(`tiles-${id}`, art.tiles);
     this.load.image(`comic-${id}`, art.comic);
     if ('fixtures' in art) this.load.image(`fixtures-${id}`, art.fixtures);
-    if (id === '1-1') this.load.image('mural', muralUrl);
+    this.load.image('terrain-roofs', terrainRoofsUrl);
+    this.load.image('terrain-landmarks', terrainLandmarksUrl);
+    this.load.image('terrain-lamps', terrainLampsUrl);
     if (id === '1-2') this.load.image('resident', residentUrl);
-    if (id === '1-4') {
-      if (!this.textures.exists('fixtures-1-3')) this.load.image('fixtures-1-3', auroraSetpiecesUrl);
-      this.load.image('debris-scenery', debrisSceneryUrl);
-      this.load.image('debris-greenhouse', greenhouseUrl);
-      this.load.image('debris-salvage', salvageUrl);
-      this.load.image('debris-observation', observationUrl);
-    }
-    this.load.image('weapons', weaponsUrl);
-    this.load.image('armory', armoryUrl);
-    this.load.image('solori-armed', soloriArmedUrl);
     this.load.image('relay-puzzle', puzzleUrl);
-    this.load.image('kommi', kommiUrl);
-    this.load.image('kommi-armed', kommiArmedUrl);
-    this.load.image('explorer-hands', handsUrl);
-    this.load.image('devices', devicesUrl);
-    this.load.image('medical-dummy', dummyUrl);
   }
 
   create() {
@@ -308,22 +352,28 @@ export class OutpostScene extends Phaser.Scene {
     this.game.canvas.tabIndex = 0;
     this.keyboard = this.input.keyboard!.addKeys(keys.join(','), false) as Keys;
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
-      this.pointerSeen = this.pointerInside = true;
+      if (pointer.wasTouch) this.touch.drag(pointer.id, this.pointerPosition(pointer));
+      else this.pointerSeen = this.pointerInside = true;
       this.activeChallenge?.game.pointerMove(pointer.id, this.pointerPosition(pointer));
     });
     this.input.on('wheel', (pointer: Phaser.Input.Pointer, _targets: unknown[], _dx: number, dy: number) => {
-      if (!dy || !Number.isFinite(dy) || this.story || this.transitioning || this.activeChallenge || this.mapOpen || this.finished()) return;
+      if (this.deckMenu || !dy || !Number.isFinite(dy) || this.story || this.transitioning || this.activeChallenge || this.mapOpen || this.finished()) return;
       const event = pointer.event as WheelEvent;
       const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? 120 : 1;
       this.pointerSeen = this.pointerInside = true;
       this.zoomCamera(Phaser.Math.Clamp(this.cameraSpan + dy * unit / 1000, 1, maxCameraSpan));
     });
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-      this.pointerSeen = this.pointerInside = true;
+      this.usingTouch = pointer.wasTouch;
+      if (!pointer.wasTouch) this.pointerSeen = this.pointerInside = true;
       this.game.canvas.focus({ preventScroll: true });
       this.audio.unlock();
       if (!this.live || this.integrated?.ended()) return;
       if (this.transitioning) return;
+      if (this.deckMenu) {
+        if (pointer.button === 0 || pointer.wasTouch) this.clickCruiser(pointer);
+        return;
+      }
       if (this.story) {
         if (!this.remoteView && (pointer.button === 0 || pointer.wasTouch)) this.turnStoryPage();
         return;
@@ -332,30 +382,36 @@ export class OutpostScene extends Phaser.Scene {
         if (this.integrated) return;
         const button = restartArea;
         const point = this.pointerPosition(pointer);
-        if (pointer.button === 0 && point.x >= button.x && point.x <= button.x + button.width && point.y >= button.y && point.y <= button.y + button.height) this.restartRequested = true;
+        if ((pointer.button === 0 || pointer.wasTouch) && point.x >= button.x && point.x <= button.x + button.width && point.y >= button.y && point.y <= button.y + button.height) this.restartRequested = true;
         return;
       }
       if (this.activeChallenge) {
-        if (pointer.button === 0) this.challengeFeedback(this.activeChallenge.game.pointerDown(pointer.id, this.pointerPosition(pointer), this.elapsed));
+        if (pointer.button === 0 || pointer.wasTouch) this.challengeFeedback(this.activeChallenge.game.pointerDown(pointer.id, this.pointerPosition(pointer), this.elapsed));
         return;
       }
-      if (isHudPointer(this.pointerPosition(pointer))) return;
-      if (this.mapOpen || this.pilot.roll) return;
-      const slot = mouseSlot(pointer.button);
+      const point = this.pointerPosition(pointer);
+      if (pointer.wasTouch && this.touch.start(pointer.id, point, this.mapOpen ? 'map' : 'field')) return;
+      if (isHudPointer(point) || this.mapOpen || this.pilot.roll) return;
+      if (pointer.wasTouch && !this.touch.startAim(pointer.id, point)) return;
+      const slot = pointer.wasTouch ? this.touch.slot : mouseSlot(pointer.button);
       if (slot && !this.denyAction(statusModifiers(this.pilot.statuses, this.elapsed).attackBlock)) {
         this.requestSwap(slot);
         this.pilot.triggers[slot] = { held: true, tapped: true };
       }
     });
     this.input.on('pointerup', (pointer: Phaser.Input.Pointer) => {
+      if (pointer.wasTouch) this.audio.unlock();
       if (this.activeChallenge) {
         this.challengeFeedback(this.activeChallenge.game.pointerUp(pointer.id, this.pointerPosition(pointer), this.elapsed));
         return;
       }
-      const slot = mouseSlot(pointer.button);
-      if (slot) this.pilot.triggers[slot].held = false;
+      this.releasePointer(pointer);
     });
-    this.input.on('pointerupoutside', () => { this.activeChallenge?.game.cancelDrag(); this.stopFiring(); });
+    this.input.on('pointerupoutside', (pointer: Phaser.Input.Pointer) => {
+      this.activeChallenge?.game.cancelDrag();
+      this.releasePointer(pointer);
+    });
+    this.game.canvas.addEventListener('touchcancel', this.cancelTouchInput);
     this.input.on('gameout', () => { this.pointerInside = false; this.activeChallenge?.game.cancelDrag(); this.stopFiring(); });
     this.input.keyboard!.on('keydown', (event: KeyboardEvent) => {
       if (isPageControl(event.target)) return;
@@ -379,6 +435,7 @@ export class OutpostScene extends Phaser.Scene {
       this.game.events.off(Phaser.Core.Events.BLUR, this.clearInput, this);
       this.events.off(Phaser.Scenes.Events.RENDER, this.paint, this);
       this.renderOutpost?.dispose();
+      this.game.canvas.removeEventListener('touchcancel', this.cancelTouchInput);
       this.audio.end();
     });
     this.events.off(Phaser.Scenes.Events.DESTROY, this.audio.dispose);
@@ -388,38 +445,44 @@ export class OutpostScene extends Phaser.Scene {
     this.events.off(Phaser.Scenes.Events.DESTROY, this.indirectLighting.dispose);
     this.events.once(Phaser.Scenes.Events.DESTROY, this.indirectLighting.dispose);
 
+    this.events.on(Phaser.Scenes.Events.RENDER, this.paint, this);
+    this.onReady(this.stage);
+    this.integrated?.stageChanged(this.stage.id);
     const { gameContext } = this.game.renderer as Phaser.Renderer.Canvas.CanvasRenderer;
     const stage = this.stage;
     const { obstacles, gate, crates, crystals, landing } = stage;
     const surfaceStage = stage.id === '1-1';
-    this.renderOutpost = makeOutpostRenderer(gameContext, this.hud, {
+    const atlases = {
       crew: this.texture('crew'), locomotion: this.texture('solori-locomotion'), verticalSolori: this.texture('solori-vertical'),
-      verticalMonsters: this.texture('monsters-vertical'), outpost: this.texture('outpost'), tiles: this.texture(`tiles-${stage.id}`),
+      verticalMonsters: this.texture('monsters-vertical'), outpost: this.texture('outpost'), tiles: this.texture(this.inCruiser ? 'cruiser' : `tiles-${stage.id}`),
       diagonalSolori: this.texture('solori-diagonal'), enemies: this.texture('outpost-enemies'), fallen: this.texture('outpost-fallen'), setpieces: this.texture('outpost-setpieces'),
       diagonalMonsters: this.texture('monsters-diagonal'), enemyDirections: this.texture('enemy-directions'), swarm: this.texture('outpost-swarm'),
-      mural: surfaceStage ? this.texture('mural') : undefined, gear: this.texture('weapons'), armory: this.texture('armory'), hands: this.texture('explorer-hands'),
+      gear: this.texture('weapons'), equipment: this.texture('expedition-equipment'), armory: this.texture('armory'), hands: this.texture('explorer-hands'),
       kommi: this.texture('kommi'), soloriArmed: this.texture('solori-armed'), kommiArmed: this.texture('kommi-armed'), devices: this.texture('devices'),
-      dummy: this.texture('medical-dummy'), resident: stage.id === '1-2' ? this.texture('resident') : undefined,
-      fixtures: surfaceStage ? undefined : this.texture(`fixtures-${stage.id}`),
-      debris: stage.id === '1-4' ? {
-        shuttle: this.texture('fixtures-1-3'), scenery: this.texture('debris-scenery'),
-        greenhouse: this.texture('debris-greenhouse'), salvage: this.texture('debris-salvage'), observation: this.texture('debris-observation'),
-      } : undefined,
-    }, this.shadows, this.indirectLighting, stage);
+      dummy: this.texture('medical-dummy'), resident: !this.inCruiser && stage.id === '1-2' ? this.texture('resident') : undefined,
+      fixtures: this.inCruiser || surfaceStage ? undefined : this.texture(`fixtures-${stage.id}`),
+    };
+    if (this.inCruiser) {
+      this.renderOutpost = makeCruiserRenderer(gameContext, this.hud, atlases, this.shadows);
+      this.addTerrainBarriers(indexBlockers(cruiserWalls));
+      this.spawnCrew(cruiserBerths);
+      if (!this.remoteView) for (const point of cruiserTargets) this.spawnProp('crate', point);
+      this.follow(1);
+      this.previousCamera = { ...this.cameraPosition };
+      return;
+    }
+    this.renderOutpost = makeOutpostRenderer(gameContext, this.hud,
+      { ...atlases, roofs: this.texture('terrain-roofs'), landmarks: this.texture('terrain-landmarks'), lamps: this.texture('terrain-lamps') }, this.shadows, this.indirectLighting, stage);
     this.addTerrainBarriers(obstacles);
     this.securityGate = this.addBarrier(gate);
     for (const point of crates) this.spawnProp('crate', point);
     for (const point of crystals) this.spawnProp('crystal', point);
-    const body = this.makeBody(landing, balance.player.mass, { type: 'circle', radius: balance.player.radius });
-    this.lead = this.pilot = freshPilot(body, this.remoteView ? alternateExplorer(this.explorer) : this.explorer);
-    if (this.bringAlly || this.integrated?.coop?.host) {
-      const body = this.makeBody({ x: landing.x - 38, y: landing.y + 12 }, balance.player.mass, { type: 'circle', radius: balance.player.radius });
-      const companion = freshPilot(body, alternateExplorer(this.explorer));
-      this.ally = companion;
-      if (this.integrated?.coop?.host) {
-        this.partner = companion;
-        this.partnerFlow = new EnemyFlow(stage);
-      }
+    const positions = [landing, ...[-1, 1, 2].map(index => ({ x: landing.x + 28 * index, y: landing.y + (index === 2 ? 26 : 12) }))]
+      .map(point => stage.walkable(point) ? point : landing);
+    this.spawnCrew(positions);
+    if (this.bringAlly) {
+      const body = this.makeBody(positions[1], balance.player.mass, { type: 'circle', radius: balance.player.radius });
+      this.ally = freshPilot(body, alternateExplorer(this.explorer), stage.walkable, this.crewLoadouts[1]);
     }
     if (this.useTrainingDummy && surfaceStage) {
       const body = this.makeBody({ x: landing.x - 38, y: landing.y - 45 }, 2, { type: 'circle', radius: 10 }).setStatic(true);
@@ -434,32 +497,125 @@ export class OutpostScene extends Phaser.Scene {
     if (stage.id === '1-4') this.showNotice(['파루미 · 북쪽 온실과 남쪽 하역장에 중계기용 부품이 있어요.', 'Parumi · Find relay parts in the north greenhouse and south salvage bay.']);
     this.follow(1);
     this.previousCamera = { ...this.cameraPosition };
-    this.events.on(Phaser.Scenes.Events.RENDER, this.paint, this);
     this.story = this.showIntro ? new StoryIntro(stage, this.texture(`comic-${stage.id}`), this.storyLanguage, !this.remoteView) : undefined;
     this.game.canvas.style.cursor = this.story && !this.remoteView ? 'pointer' : '';
-    this.onReady(stage);
-    this.integrated?.stageChanged(stage.id);
+  }
+
+  private spawnCrew(positions: readonly Point[]) {
+    const spawn = (index: number) => freshPilot(
+      this.makeBody(positions[index], balance.player.mass, { type: 'circle', radius: balance.player.radius }),
+      index % 2 ? alternateExplorer(this.explorer) : this.explorer, this.walkable, this.crewLoadouts[index]);
+    this.lead = this.pilot = spawn(this.localSeat);
+    const link = this.integrated?.coop;
+    if (link?.host) this.teammates = link.players.slice(1).map((role, index) =>
+      ({ role, pilot: spawn(index + 1), flow: new EnemyFlow(this.stage) }));
+  }
+
+  private paintCruiserMenu(frame: Frame, camera: Box, loadout: Loadout) {
+    if (this.mapOpen) return;
+    drawCruiserHud(this.hud, {
+      gear: this.texture('weapons'), armory: this.texture('armory'), devices: this.texture('devices'),
+      expansion: this.texture('expedition-equipment'), armoryBackground: this.texture('cruiser-armory'),
+      storesBackground: this.texture('cruiser-stores'),
+    }, camera, frame.player, loadout, this.storyLanguage, sortieStages, this.stage.id,
+    this.deckMenu, this.deckSelected, this.deckFeedback, !this.remoteView);
+    if (this.deckMenu && !this.usingTouch && this.pointerInside) drawGamePointer(this.hud, frame.aim);
+  }
+
+  private clickCruiser(pointer: Phaser.Input.Pointer) {
+    if (!this.deckMenu) return;
+    const point = this.pointerPosition(pointer);
+    const choice = deckMenuChoice(this.deckMenu, sortieStages, point, this.deckSelected);
+    if (!choice) return;
+    this.deckFeedback = { point, at: performance.now() };
+    if (choice.kind === 'close') { this.deckMenu = this.deckSelected = undefined; return; }
+    if (choice.kind === 'inspect') { this.deckSelected = choice.item; return; }
+    if (choice.kind === 'deploy') {
+      if (!this.remoteView) this.dispatchFromCruiser(choice.stage);
+      return;
+    }
+    if (this.remoteView) this.deckCommand = choice.command;
+    else this.applyDeckCommand(this.lead, choice.command);
+    this.audio.play('swap');
+  }
+
+  private applyDeckCommand(pilot: Pilot, command: DeckCommand) {
+    const here = sectionNearby(pilot.body)?.id;
+    if (command.kind === 'weapon' ? here !== 'armory' : here !== 'equipment') return;
+    const loadout = this.crewLoadouts[this.pilots.indexOf(pilot)];
+    if (command.kind === 'weapon' && loadout[command.slot] !== command.id) {
+      loadout[command.slot] = command.id;
+      pilot.guns[command.slot] = makeGun(command.id);
+      pilot.swap = undefined;
+      pilot.knifeEquipped = false;
+    } else if (command.kind === 'support' && loadout.support !== command.id) {
+      loadout.support = command.id;
+      pilot.gear = new SupportGear(this.walkable);
+      pilot.gear.equip(command.id);
+    }
+  }
+
+  private dispatchFromCruiser(id: StartrailStage) {
+    this.transition(() => {
+      const coop = this.integrated?.coop;
+      if (coop && !coop.checkpoint(id, 'field', this.crewLoadouts.slice(0, coop.players.length))) return;
+      this.stage = expeditionStages[id];
+      this.showIntro = true;
+      this.inCruiser = false;
+      this.restartScene();
+    });
+  }
+
+  private restoreCrewLoadouts(link: CoopSceneLink) {
+    const saved = link.loadouts();
+    if (saved) saved.forEach((loadout, index) => { this.crewLoadouts[index] = { ...loadout }; });
+  }
+
+  private syncSceneFromRoom(link: CoopSceneLink) {
+    const nextId = link.stage();
+    const deck = link.mode() === 'cruiser';
+    if (this.restartQueued) return true;
+    if (nextId === this.stage.id && deck === this.inCruiser) return false;
+    this.stage = expeditionStages[nextId];
+    this.restoreCrewLoadouts(link);
+    this.inCruiser = deck;
+    this.showIntro = true;
+    this.restartScene();
+    return true;
+  }
+
+  private toggleDeckMenu(position: Point) {
+    this.deckMenu = this.deckMenu ? undefined : sectionNearby(position)?.id;
+    this.deckSelected = undefined;
+    this.deckFeedback = undefined;
+    this.touch.clear();
+    this.stopFiring();
+    if (this.deckMenu) this.audio.play('swap');
   }
 
   private reset() {
     this.lastUpdateAt = undefined;
+    this.renderOutpost = undefined!;
+    this.remoteFrame = undefined; this.remotePosition = undefined; this.remoteOpacity = 1;
+    this.deckMenu = this.deckSelected = undefined; this.deckFeedback = undefined; this.deckCommand = undefined;
+    this.touch.clear();
     this.closedWallGeometry = indexBlockers([...this.stage.obstacles, this.stage.gate]);
     indexBlockers(this.stage.obstacles);
     this.indirectLighting.reset();
-    this.props = []; this.enemies = []; this.traces = []; this.sparks = []; this.bullets = []; this.spentMetal = [];
-    this.enemyFlow = new EnemyFlow(this.stage);
+    this.props = []; this.enemies = []; this.traces = []; this.sparks = []; this.bullets = []; this.fieldShots = []; this.spentMetal = [];
+    if (!this.inCruiser) this.enemyFlow = new EnemyFlow(this.stage);
     this.encounters = new EncounterDirector();
-    this.fallen = []; this.bolts = []; this.rings = []; this.supplies = new Set(this.stage.caches);
+    this.fallen = []; this.bolts = []; this.rings = []; this.supplies = new Set(this.inCruiser ? [cruiserCache] : this.stage.caches);
     this.fade.enter(); this.restartQueued = false; this.resident = undefined; this.notice = undefined; this.story = undefined;
     this.mapFade.reset(); this.challengeFade.reset();
     this.completedStations.clear(); this.scan = undefined;
-    this.ally = undefined; this.partner = undefined; this.partnerFlow = undefined; this.dronePilot = undefined;
+    this.ally = undefined; this.teammates = []; this.remoteAim = undefined; this.securityGate = undefined;
     this.trainingDummy = undefined; this.muzzleLights = [];
     this.flareBodies.clear();
     this.phase = 'approach'; this.cameraSpan = 1; this.cameraPosition = { x: 0, y: 0 }; this.previousPositions = new WeakMap();
     this.elapsed = 0; this.accumulator = 0;
-    this.groundArms = this.stage.weaponPickups.map(pickup => ({ x: pickup.x, y: pickup.y, gun: makeGun(pickup.weapon) }));
-    this.support = new SupportGear(this.stage.walkable);
+    this.groundArms = (this.inCruiser ? [] : this.stage.weaponPickups).map(pickup => ({ x: pickup.x, y: pickup.y, gun: makeGun(pickup.weapon) }));
+    this.supportFields = [];
     this.relayPuzzle = undefined; this.activeChallenge = undefined;
     this.relayTime = 0; this.gateOpenedAt = 0;
     this.wave = 0; this.defeated = 0; this.mapMode = 'off';
@@ -483,6 +639,8 @@ export class OutpostScene extends Phaser.Scene {
 
   lightingDiagnostics() { return this.indirectLighting.diagnostics(); }
 
+  unlockAudio() { this.audio.unlock(); }
+
   isMuted() { return this.audio.isMuted(); }
 
   setMuted(value: boolean) { this.audio.setMuted(value); }
@@ -493,7 +651,7 @@ export class OutpostScene extends Phaser.Scene {
     this.externalPause = paused;
     if (paused && this.pilot) {
       this.clearInput();
-      if (this.partner) this.withPartner(() => this.stopFiring());
+      for (const { pilot } of this.teammates) this.withPilot(pilot, () => this.stopFiring());
       this.audio.syncDevices(undefined, undefined, this.lead.body);
     }
   }
@@ -510,7 +668,7 @@ export class OutpostScene extends Phaser.Scene {
       this.explorer = explorer;
       this.bringAlly = withAlly;
       this.useTrainingDummy = withDummy;
-      this.stage = outpostStage; this.previousStage = undefined; this.showIntro = true;
+      this.stage = outpostStage; this.previousStage = undefined; this.showIntro = true; this.inCruiser = true;
       this.restartScene();
     });
   }
@@ -585,7 +743,25 @@ export class OutpostScene extends Phaser.Scene {
       statuses: {}, clock: this.elapsed, medicSlow: 0, reinforcement });
   }
 
+  private readonly cancelTouchInput = () => {
+    this.touch.clear();
+    this.stopFiring();
+    this.activeChallenge?.game.cancelDrag();
+  };
+
+  private releasePointer(pointer: Phaser.Input.Pointer) {
+    if (pointer.wasTouch) {
+      if (this.touch.release(pointer.id)) {
+        for (const slot of slots) this.pilot.triggers[slot].held = false;
+      }
+      return;
+    }
+    const slot = mouseSlot(pointer.button);
+    if (slot) this.pilot.triggers[slot].held = false;
+  }
+
   private clearInput() {
+    this.touch.clear();
     this.stopFiring();
     this.pressed = 0;
     this.activeChallenge?.game.cancelDrag();
@@ -606,11 +782,11 @@ export class OutpostScene extends Phaser.Scene {
 
   private finished() { return this.phase === 'defeated' || this.phase === 'cleared'; }
 
-  private get encounterPartySize() { return this.partner ? 2 : 1 + (this.ally && this.ally.hp > 0 ? companionCombatWeight : 0); }
+  private get encounterPartySize() { return this.teammates.length ? this.pilots.length : 1 + (this.ally && this.ally.hp > 0 ? companionCombatWeight : 0); }
 
   private closedWallGeometry: Box[] = [];
 
-  private walls() { return this.securityGate ? this.closedWallGeometry : this.stage.obstacles; }
+  private walls() { return this.inCruiser ? cruiserWalls : this.securityGate ? this.closedWallGeometry : this.stage.obstacles; }
 
   private blockerBoxes(): Box[] { return combineBlockers(this.walls(), this.props.map(prop => boxFor(prop))); }
 
@@ -645,7 +821,7 @@ export class OutpostScene extends Phaser.Scene {
 
   private follow(weight: number) {
     const target = cameraView({ x: this.pilot.body.x - screen.width * this.cameraSpan / 2,
-      y: this.pilot.body.y - screen.height * this.cameraSpan / 2 }, this.cameraSpan, this.stage.world);
+      y: this.pilot.body.y - screen.height * this.cameraSpan / 2 }, this.cameraSpan, this.worldBounds);
     this.cameraPosition.x = Phaser.Math.Linear(this.cameraPosition.x, target.x, weight);
     this.cameraPosition.y = Phaser.Math.Linear(this.cameraPosition.y, target.y, weight);
   }
@@ -653,7 +829,7 @@ export class OutpostScene extends Phaser.Scene {
   private zoomCamera(span: number) {
     if (span === this.cameraSpan) return;
     const shift = (this.cameraSpan - span) / 2;
-    const recenter = (point: Point) => cameraView({ x: point.x + screen.width * shift, y: point.y + screen.height * shift }, span, this.stage.world);
+    const recenter = (point: Point) => cameraView({ x: point.x + screen.width * shift, y: point.y + screen.height * shift }, span, this.worldBounds);
     this.previousCamera = recenter(this.previousCamera);
     this.cameraPosition = recenter(this.cameraPosition);
     this.cameraSpan = span;
@@ -666,9 +842,9 @@ export class OutpostScene extends Phaser.Scene {
 
   private displayCamera(hit = this.hitFeedback()) {
     const origin = this.interpolate(this.previousCamera, this.cameraPosition);
-    const camera = cameraView({ x: origin.x + (hit?.offset.x ?? 0), y: origin.y + (hit?.offset.y ?? 0) }, this.cameraSpan, this.stage.world);
+    const camera = cameraView({ x: origin.x + (hit?.offset.x ?? 0), y: origin.y + (hit?.offset.y ?? 0) }, this.cameraSpan, this.worldBounds);
     const scaleX = this.scale.width / camera.width, scaleY = this.scale.height / camera.height;
-    return cameraView({ x: Math.round(camera.x * scaleX) / scaleX, y: Math.round(camera.y * scaleY) / scaleY }, this.cameraSpan, this.stage.world);
+    return cameraView({ x: Math.round(camera.x * scaleX) / scaleX, y: Math.round(camera.y * scaleY) / scaleY }, this.cameraSpan, this.worldBounds);
   }
 
   private interpolate(previous: Point, current: Point) {
@@ -685,13 +861,16 @@ export class OutpostScene extends Phaser.Scene {
     return { x: pointer.x * screen.width / this.scale.width, y: pointer.y * screen.height / this.scale.height };
   }
 
+  private pointerAim() {
+    return this.usingTouch ? this.touch.aim : this.pointerSeen ? this.pointerPosition(this.input.activePointer) : undefined;
+  }
+
   private screenAim(camera: Box) {
-    return this.pointerSeen ? this.pointerPosition(this.input.activePointer) :
-      projectToScreen({ x: this.pilot.body.x + 94, y: this.pilot.body.y - 12 }, camera);
+    return this.pointerAim() ?? projectToScreen(onRay({ x: this.pilot.body.x, y: this.pilot.body.y - 12 }, this.pilot.aim, 94), camera);
   }
 
   private aimPoint() {
-    if (this.guestAim && this.pilot === this.partner) return this.guestAim;
+    if (this.remoteAim && this.pilot !== this.lead) return this.remoteAim;
     const camera = this.displayCamera();
     return projectToWorld(this.screenAim(camera), camera);
   }
@@ -751,35 +930,191 @@ export class OutpostScene extends Phaser.Scene {
 
   private shoot(gun: Gun) {
     const stats = weapons[gun.weapon];
-    if (gun.weapon === 'medical' || stats.mode === 'medical') return;
+    if (stats.mode === 'medical') return;
+    if (stats.mode === 'melee') {
+      gun.firedAt = this.pilot.actionTime;
+      this.swingKnife(gun.weapon);
+      return;
+    }
     gun.ammo--; gun.firedAt = this.pilot.actionTime;
-    this.audio.play(gun.weapon, this.pilot.body, this.lead.body);
+    this.audio.play(stats.sound, this.pilot.body, this.lead.body);
     const bob = Math.hypot(this.pilot.body.getVelocity().x, this.pilot.body.getVelocity().y) > .17 ? Math.sin(this.elapsed * 17) * .85 : 0;
     const pose = heldPose(this.pilot.body, this.pilot.aim, gun.weapon, 0, 0, 1, bob);
     const reach = distance(this.pilot.body, pose.ground);
     const cursor = this.aimPoint();
-    const convergence = (this.pointerSeen || this.pilot === this.partner) && distance(this.pilot.body, cursor) > reach + 9 ?
+    const convergence = (this.pointerAim() || this.pilot !== this.lead) && distance(this.pilot.body, cursor) > reach + 9 ?
       Math.atan2(cursor.y - pose.muzzle.y, cursor.x - pose.muzzle.x) : this.pilot.aim;
     const heading = dispersedHeading(convergence, stats.accuracy);
     const { point: start, blocked, target } = this.muzzleClearance(this.pilot.body, pose.ground);
-    const art = gunArt[gun.weapon];
-    const ballistic = stats.mode === 'ballistic';
+    const art = weaponPose(gun.weapon);
+    const ballistic = stats.mode === 'ballistic' || gun.weapon === 'sniper' || gun.weapon === 'grenade';
     this.muzzleLights.push({ origin: start, point: pose.muzzle, emitter: { x: this.pilot.body.x, y: this.pilot.body.y },
       heading: this.pilot.aim, life: art.duration, duration: art.duration, strength: art.flash, color: art.glow,
-      wide: gun.weapon === 'shotgun', ballistic, gun });
+      wide: gun.weapon === 'shotgun' || gun.weapon === 'flame', ballistic, gun });
     this.burst(pose.muzzle, stats.color, gun.weapon === 'shotgun' ? 14 : 4);
-    if (ballistic) {
-      for (const spread of stats.spread) {
+    if (ballistic) this.dropMetal(onRay({ x: pose.mount.x, y: pose.mount.y + pose.lift }, heading + Math.PI / 2, 4), heading + .96, 'case');
+    if (stats.mode === 'ballistic') {
+      for (const spread of stats.spread ?? [0]) {
         if (blocked) this.impactShot(start, heading + spread, stats, target, pose.lift);
-        else this.fireBullet(start, heading + spread, { speed: stats.speed, range: stats.range, impact: stats, expiresClean: gun.weapon === 'shotgun' }, pose.lift);
+        else this.fireBullet(start, heading + spread, { speed: stats.speed!, range: stats.range, impact: stats, expiresClean: gun.weapon === 'shotgun' }, pose.lift);
       }
-      this.dropMetal(onRay({ x: pose.mount.x, y: pose.mount.y + pose.lift }, heading + Math.PI / 2, 4), heading + .96, 'case');
       return;
     }
-    const collision = blocked ? { travel: 0, target } : this.shotCollision(start, heading, stats.range);
-    const hit = collision.travel < stats.range, to = onRay(start, heading, collision.travel);
-    this.traces.push({ from: start, to, lift: pose.lift, life: pulseLightDuration, hit, color: stats.color, gun, blocked });
-    if (hit) this.impactShot(to, heading, stats, collision.target, pose.lift);
+    if (stats.mode === 'beam' || stats.mode === 'flame') {
+      const directions = stats.mode === 'beam' ? [heading] : [-1, -.66, -.33, 0, .33, .66, 1].map(offset => heading + offset * (stats.arc ?? .36));
+      const hit = new Set<Enemy | Prop>();
+      const skip = new Set<Enemy | Prop>();
+      for (const [ray, angle] of directions.entries()) {
+        const extent = blocked ? 0 : rayDistance(start, Math.cos(angle), Math.sin(angle), stats.range, this.walls());
+        let inspected = 0;
+        while (inspected++ < (stats.pierce ?? 1)) {
+          const collision = blocked ? { target, travel: 0 } : this.shotCollision(start, angle, extent, skip);
+          if (!collision.target || hit.has(collision.target)) break;
+          hit.add(collision.target);
+          this.impactShot(onRay(start, angle, collision.travel), angle, stats, collision.target, pose.lift);
+          if (!('state' in collision.target)) break;
+          skip.add(collision.target);
+        }
+        const end = stats.mode === 'flame' ? Math.min(extent, 95 + Math.random() * 58) : extent;
+        this.traces.push({ from: start, to: onRay(start, angle, end), lift: pose.lift, life: pulseLightDuration,
+          hit: end < stats.range, color: stats.color, gun, blocked, light: stats.mode !== 'flame' || ray === 3 });
+      }
+      return;
+    }
+    if (gun.weapon === 'orb' || gun.weapon === 'bounce' || gun.weapon === 'frostTrap' || gun.weapon === 'grenade') {
+      const weapon = gun.weapon;
+      if (stats.maxActive && this.fieldShots.filter(shot => shot.weapon === weapon && shot.owner === this.pilot).length >= stats.maxActive) {
+        gun.ammo++;
+        return;
+      }
+      const travel = Math.min(stats.range, distance(start, cursor));
+      const span = blocked ? 0 : rayDistance(start, Math.cos(heading), Math.sin(heading), travel, this.walls(), 'front', 4);
+      const landing = onRay(start, heading, Math.max(0, span - 4));
+      const placed = weapon === 'grenade' || weapon === 'frostTrap';
+      const flight = placed ? Math.max(.12, span / (stats.speed ?? 470)) : (stats.pulseEvery ?? 0);
+      this.fieldShots.push({ ...start, weapon, owner: this.pilot, heading, born: this.elapsed, next: this.elapsed + flight,
+        target: placed ? landing : undefined, rising: 0 });
+    }
+  }
+
+  private updateFieldShots() {
+    if (!this.fieldShots.length) return;
+    const blockers = this.blockerBoxes();
+    this.fieldShots = this.fieldShots.filter(shot => {
+      const { weapon, born, owner } = shot, spec = weapons[weapon];
+      const age = this.elapsed - born;
+      const expired = spec.lifetime !== undefined && age + 1e-7 >= spec.lifetime;
+      if (expired && weapon !== 'orb' && !shot.target) return false;
+      if (shot.target) {
+        const remaining = distance(shot, shot.target);
+        if (this.elapsed < shot.next && remaining > .05) {
+          Object.assign(shot, onRay(shot, Math.atan2(shot.target.y - shot.y, shot.target.x - shot.x),
+            Math.min(remaining, remaining * timestep / (shot.next - this.elapsed + timestep))));
+          return true;
+        }
+        Object.assign(shot, shot.target); shot.target = undefined;
+        if (weapon === 'grenade') { this.blast(shot); return false; }
+        shot.born = this.elapsed;
+        shot.next = this.elapsed + (spec.arming ?? 0);
+      }
+      const radius = spec.radius ?? spec.range;
+      const nearest = (range: number) => {
+        let reach = range, chosen: Enemy | undefined;
+        for (const enemy of this.enemies) {
+          const span = distance(enemy.body, shot);
+          if (span >= reach || !openPath(shot, enemy.body, blockers)) continue;
+          chosen = enemy;
+          reach = span;
+        }
+        return chosen;
+      };
+      if (weapon === 'bounce' || weapon === 'orb') {
+        const moving = spec.speed! * timestep;
+        const target = weapon === 'bounce' ? nearest(radius) : undefined;
+        if (target && target !== shot.lastHit) {
+          const direction = Math.atan2(target.body.y - shot.y, target.body.x - shot.x);
+          let difference = direction - shot.heading;
+          difference = Math.atan2(Math.sin(difference), Math.cos(difference));
+          shot.heading += Phaser.Math.Clamp(difference, -timestep * spec.steering!, timestep * spec.steering!);
+        }
+        const dx = Math.cos(shot.heading), dy = Math.sin(shot.heading);
+        const wall = rayDistance(shot, dx, dy, moving, blockers, 'front', 2);
+        if (weapon === 'bounce') {
+          const hit = this.shotCollision(shot, shot.heading, wall, shot.lastHit ? new Set([shot.lastHit]) : undefined);
+          if (hit.target && this.elapsed >= shot.next) {
+            this.impactShot(onRay(shot, shot.heading, hit.travel), shot.heading, spec, hit.target);
+            shot.lastHit = 'state' in hit.target ? hit.target : undefined;
+            shot.next = this.elapsed + spec.reboundCooldown!;
+            shot.heading += Math.PI;
+            return true;
+          }
+          if (shot.lastHit && distance(shot, shot.lastHit.body) > 28) shot.lastHit = undefined;
+          if (wall < moving) {
+            let normal: Point | undefined;
+            for (const box of blockers) {
+              if (rayDistance(shot, dx, dy, moving, [box], 'front', 2) > wall + .02) continue;
+              const contact = onRay(shot, shot.heading, wall);
+              const faces = box.polygon?.planes ?? [
+                { x: -1, y: 0, limit: -box.x }, { x: 1, y: 0, limit: box.x + box.width },
+                { x: 0, y: -1, limit: -box.y }, { x: 0, y: 1, limit: box.y + box.height },
+              ];
+              normal = faces.filter(face => dx * face.x + dy * face.y < 0)
+                .sort((a, b) => Math.abs(a.x * contact.x + a.y * contact.y - a.limit - 2) -
+                  Math.abs(b.x * contact.x + b.y * contact.y - b.limit - 2))[0];
+              if (normal) break;
+            }
+            Object.assign(shot, onRay(shot, shot.heading, Math.max(0, wall - .25)));
+            const dot = normal ? 2 * (dx * normal.x + dy * normal.y) : 0;
+            shot.heading = normal ? Math.atan2(dy - dot * normal.y, dx - dot * normal.x) : shot.heading + Math.PI;
+            this.burst(shot, spec.color, 3);
+            return true;
+          }
+        }
+        Object.assign(shot, onRay(shot, shot.heading, Math.max(0, wall - (wall < moving ? .25 : 0))));
+        if (weapon === 'bounce') return true;
+      }
+      const mark = nearest(radius);
+      const old = shot.rising;
+      shot.rising = Phaser.Math.Clamp(shot.rising + (mark ? 1 : -1) * timestep * 5, 0, 1);
+      if (weapon === 'frostTrap' && old === 0 && mark) shot.next = Math.max(shot.next, this.elapsed + (spec.arming ?? 0));
+      if (this.elapsed + 1e-7 < shot.next) return !expired;
+      if (weapon === 'orb' || mark) shot.next = this.elapsed + spec.pulseEvery!;
+      if (!mark) return !expired;
+      const heading = Math.atan2(mark.body.y - shot.y, mark.body.x - shot.x);
+      this.fireBullet(shot, heading, { speed: spec.spikeSpeed!, range: radius + 9, impact: spec, expiresClean: true }, weapon === 'orb' ? 18 : 4);
+      this.burst(shot, spec.color, 4);
+      if (owner === this.lead) this.audio.play('pulse', shot, this.lead.body, .26, 1.3);
+      return !expired;
+    });
+  }
+
+  private blast(point: Point) {
+    const spec = weapons.grenade, radius = spec.radius!;
+    this.burst(point, '#ffd895', 37);
+    this.rings.push({ x: point.x, y: point.y, life: .48, radius, color: '#ffc278' });
+    this.audio.play('shotgun', point, this.lead.body, .82, .63);
+    const blockers = this.walls();
+    for (const target of [...this.enemies, ...this.props]) {
+      const reach = distance(target.body, point);
+      if (reach >= radius || !openPath(point, target.body, blockers)) continue;
+      const heading = Math.atan2(target.body.y - point.y, target.body.x - point.x);
+      this.impactShot(target.body, heading, { ...spec, damage: spec.damage * (1 - reach / radius * spec.falloff!) }, target);
+    }
+    if (this.inCruiser) return;
+    for (const pilot of [...this.pilots, this.ally]) {
+      if (!pilot?.hp) continue;
+      const reach = distance(point, pilot.body);
+      if (reach >= radius || !openPath(point, pilot.body, blockers)) continue;
+      const heading = Math.atan2(pilot.body.y - point.y, pilot.body.x - point.x);
+      const armor = isPilot(pilot) ? this.armorMultiplier(pilot) : 1;
+      pilot.hp = Math.max(0, pilot.hp - spec.allyDamage! * (1 - reach / radius * spec.allyFalloff!) * armor);
+      if (isPilot(pilot)) {
+        pilot.lastHit = { time: this.time.now, heading, healthFraction: pilot.hp / balance.player.health };
+        this.withPilot(pilot, () => this.showHealthBar());
+        if (!pilot.hp) this.complete('defeated');
+      }
+      this.impulse(pilot.body, heading, spec.impulse, balance.player.mass);
+    }
   }
 
   private fireBullet(origin: Point, heading: number, spec: BulletSpec, lift: number) {
@@ -804,27 +1139,30 @@ export class OutpostScene extends Phaser.Scene {
     }
     if (attack.struck || age + 1e-7 < knife.windup) return;
     attack.struck = true;
+    const spec = attack.weapon ? weapons[attack.weapon] : { ...knife, range: knife.reach };
     const hits = new Map<Enemy | Prop, { point: Point; heading: number }>();
     for (let i = -4; i <= 4; i++) {
-      const heading = attack.heading + attack.direction * knife.arc * i / 4;
-      const { travel, target } = this.shotCollision(this.pilot.body, heading, knife.reach);
+      const heading = attack.heading + attack.direction * (spec.arc ?? knife.arc) * i / 4;
+      const { travel, target } = this.shotCollision(this.pilot.body, heading, spec.range);
       if (target && !hits.has(target)) hits.set(target, { point: onRay(this.pilot.body, heading, travel), heading });
     }
-    for (const [target, hit] of hits) this.impactShot(hit.point, hit.heading, knife, target);
-    if (!hits.size) this.burst(onRay(this.pilot.body, attack.heading, knife.reach - 4), knife.color, 3);
+    for (const [target, hit] of hits) this.impactShot(hit.point, hit.heading, attack.weapon ? spec : knife, target);
+    if (!hits.size) this.burst(onRay(this.pilot.body, attack.heading, spec.range - 4), spec.color, 3);
   }
 
-  private shotCollision(origin: Point, heading: number, range: number) {
+  private shotCollision(origin: Point, heading: number, range: number, skip?: ReadonlySet<Enemy | Prop>) {
     const dx = Math.cos(heading), dy = Math.sin(heading);
     let travel = rayDistance(origin, dx, dy, range, this.walls());
     let target: Enemy | Prop | undefined;
     for (const prop of this.props) {
+      if (skip?.has(prop)) continue;
       const box = boxFor(prop);
       const inside = origin.x >= box.x && origin.x <= box.x + box.width && origin.y >= box.y && origin.y <= box.y + box.height;
       const entry = inside ? 0 : rayDistance(origin, dx, dy, travel, [box]);
       if (entry < travel) { target = prop; travel = entry; }
     }
     for (const enemy of this.enemies) {
+      if (skip?.has(enemy)) continue;
       const ox = enemy.body.x - origin.x, oy = enemy.body.y - origin.y;
       const projection = ox * dx + oy * dy;
       const perpendicular = ox * dy - oy * dx;
@@ -848,7 +1186,7 @@ export class OutpostScene extends Phaser.Scene {
     if ('state' in target) {
       this.impulse(target.body, heading, stats.impulse, balance[target.kind].mass);
       if (target.hp <= 0) this.defeatEnemy(target, heading, stats.impulse, wasHit);
-      else if (stats === weapons.pulse) rollCombatStatus(target.statuses, 'pulse', this.elapsed);
+      else if (stats.status) rollStatus(target.statuses, stats.status, stats.chance ?? 0, this.elapsed);
     } else {
       const prop = balance.props[target.kind];
       if (!prop.anchored) this.impulse(target.body, heading, stats.impulse, prop.mass);
@@ -929,6 +1267,10 @@ export class OutpostScene extends Phaser.Scene {
   private requestSwap(to: Slot, force = false) {
     if (!force && (this.pilot.swap?.to ?? (this.pilot.knifeEquipped ? 'knife' : this.pilot.selected)) === to) return;
     this.pilot.triggers[to === 'primary' ? 'sidearm' : 'primary'].tapped = false;
+    if (weapons[this.pilot.guns[to].weapon].mode === 'melee' && !this.pilot.slash) {
+      this.pilot.selected = to; this.pilot.knifeEquipped = false; this.pilot.swap = undefined;
+      return;
+    }
     if (this.pilot.swap?.from === 'knife') { this.pilot.swap.to = to; this.pilot.swap.reload = undefined; return; }
     const startedAt = this.pilot.slash ? this.pilot.slash.startedAt + knife.duration + knife.recovery : this.pilot.actionTime;
     this.pilot.swap = { from: this.pilot.knifeEquipped ? 'knife' : this.pilot.selected, to, startedAt };
@@ -964,7 +1306,7 @@ export class OutpostScene extends Phaser.Scene {
     if (gun.weapon === 'medical') { this.updateMedical(gun, firing); return; }
     this.pilot.medicalBeam = undefined; this.pilot.medicalWaver = undefined;
     if (!firing || gun.reloadAt !== undefined || this.pilot.actionTime - gun.firedAt < weapons[gun.weapon].interval) return;
-    if (gun.ammo) this.shoot(gun);
+    if (gun.ammo || weapons[gun.weapon].mode === 'melee') this.shoot(gun);
     else this.reload(slot);
   }
 
@@ -983,7 +1325,7 @@ export class OutpostScene extends Phaser.Scene {
     };
     const eligible = (hp: number, statuses: Statuses) => hp > 0 && (hp < balance.player.health || activeStatuses(statuses, this.elapsed).length > 0);
     const selfAim = distance(this.aimPoint(), { x: this.pilot.body.x, y: this.pilot.body.y - 12 }) <= medical.selfRadius;
-    const ally = [this.otherPilot, this.trainingDummy].filter((unit): unit is Ally | TrainingDummy =>
+    const ally = [...this.pilots.filter(pilot => pilot !== this.pilot), this.ally, this.trainingDummy].filter((unit): unit is Ally | TrainingDummy =>
       !!unit && eligible(unit.hp, unit.statuses) && score(unit.body) < Infinity).sort((a, b) => score(a.body) - score(b.body))[0];
     if (selfAim) this.pilot.medicalBeam = eligible(this.pilot.hp, this.pilot.statuses) ? { target: 'self', enemy: false } : undefined;
     else if (ally) {
@@ -1011,7 +1353,7 @@ export class OutpostScene extends Phaser.Scene {
     }
     else target.hp = Math.min(balance.player.health, target.hp + medical.heal);
     shortenStatuses(statuses, this.elapsed, medical.cleanse);
-    const art = gunArt.medical;
+    const art = weaponPose('medical');
     const bob = Math.hypot(this.pilot.body.getVelocity().x, this.pilot.body.getVelocity().y) > .17 ? Math.sin(this.elapsed * 17) * .85 : 0;
     const pose = heldPose(this.pilot.body, this.pilot.aim, gun.weapon, 0, 0, 1, bob);
     this.muzzleLights.push({ origin: pose.ground, point: pose.muzzle, emitter: { x: this.pilot.body.x, y: this.pilot.body.y }, heading: this.pilot.aim,
@@ -1048,17 +1390,27 @@ export class OutpostScene extends Phaser.Scene {
       this.showHealthBar();
       for (const gun of Object.values(this.pilot.guns)) refillMagazine(gun, weapons[gun.weapon]);
       this.support.refill();
-      this.supplies.delete(option.point); this.audio.play('swap');
+      if (!this.inCruiser) this.supplies.delete(option.point);
+      this.audio.play('swap');
+    }
+    if (option?.kind === 'ammo') {
+      const cache = this.supportFields.find(field => field.kind === 'ammo' && field === option.point);
+      if (cache?.kind === 'ammo' && cache.uses > 0) {
+        for (const gun of Object.values(this.pilot.guns)) refillMagazine(gun, weapons[gun.weapon]);
+        cache.uses--;
+        this.audio.play('swap', cache, this.lead.body);
+      }
     }
     if (option?.kind === 'weapon') {
       const pickup = option.point;
-      const previous = this.pilot.guns.primary;
+      const slot = this.pilot.selected;
+      const previous = this.pilot.guns[slot];
       previous.reloadAt = undefined;
       pickup.gun.reloadAt = undefined;
-      this.pilot.guns.primary = pickup.gun;
+      this.pilot.guns[slot] = pickup.gun;
       pickup.gun = previous;
       this.stopFiring();
-      this.requestSwap('primary', true);
+      this.requestSwap(slot, true);
     }
   }
 
@@ -1127,9 +1479,9 @@ export class OutpostScene extends Phaser.Scene {
     const { relayAccess } = this.stage;
     const canUseRelay = this.stage.id === '1-1' || this.resident?.state === 'sheltered' ||
       'stations' in this.stage && !requiredStationsRemaining(this.stage.stations, this.completedStations);
-    if (this.pilot === this.lead && this.phase === 'approach' && canUseRelay &&
+    if (!this.inCruiser && this.pilot === this.lead && this.phase === 'approach' && canUseRelay &&
       distance(this.pilot.body, relayAccess) < balance.relay.radius) nearby.push({ kind: 'relay', point: relayAccess });
-    if (this.phase === 'approach' && 'stations' in this.stage) {
+    if (!this.inCruiser && this.phase === 'approach' && 'stations' in this.stage) {
       for (const point of this.stage.stations) {
         if (this.pilot !== this.lead && point.kind !== 'antenna' && point.kind !== 'observation') continue;
         if (point !== this.scan?.point && !this.completedStations.has(point) && distance(this.pilot.body, point) < 39 &&
@@ -1142,6 +1494,9 @@ export class OutpostScene extends Phaser.Scene {
     }
     for (const point of this.groundArms) if (distance(this.pilot.body, point) < 31) nearby.push({ kind: 'weapon', point });
     for (const point of this.supplies) if (distance(this.pilot.body, point) < 31) nearby.push({ kind: 'supply', point });
+    for (const field of this.supportFields) {
+      if (field.kind === 'ammo' && field.uses > 0 && distance(this.pilot.body, field) < supportSpecs.ammo.reach) nearby.push({ kind: 'ammo', point: field });
+    }
     if (this.support.turret && distance(this.pilot.body, this.support.turret) < 35) nearby.push({ kind: 'turret', point: this.support.turret });
     if (this.trainingDummy && distance(this.pilot.body, this.trainingDummy.body) < 33) nearby.push({ kind: 'dummy', point: this.trainingDummy.body });
     return nearby.sort((a, b) => distance(this.pilot.body, a.point) - distance(this.pilot.body, b.point))[0];
@@ -1162,17 +1517,20 @@ export class OutpostScene extends Phaser.Scene {
 
   private takeHit(kind: EnemyKind, heading: number, target: Victim = this.pilot.body, multiplier = 1, strong = false) {
     if ('kind' in target) {
-      const hit = this.support.hit(target, this.elapsed, balance[kind].damage * multiplier);
+      const gear = this.pilots.find(pilot => pilot.gear[target.kind] === target)?.gear;
+      const hit = gear?.hit(target, this.elapsed, balance[kind].damage * multiplier);
       if (!hit) return;
       this.burst({ x: target.x, y: target.y - 15 }, '#ffbc88', 8);
       this.audio.play('hit', target, this.pilot.body, deviceVolume);
       if (hit === 'recalled') this.playDeviceRecall(target);
       return;
     }
-    const ally = this.ally?.body === target ? this.ally : undefined;
+    const ally = [...this.pilots, this.ally].find(pilot => pilot?.body === target && pilot !== this.pilot);
     if (this.elapsed < (ally?.invulnerableUntil ?? this.pilot.invulnerableUntil)) return;
     const stats = balance[kind];
-    const hp = Math.max(0, (ally?.hp ?? this.pilot.hp) - stats.damage * multiplier);
+    const victim = this.pilots.find(pilot => pilot.body === target);
+    const armor = victim ? this.armorMultiplier(victim) : 1;
+    const hp = Math.max(0, (ally?.hp ?? this.pilot.hp) - stats.damage * multiplier * armor);
     const statuses = ally?.statuses ?? this.pilot.statuses;
     if (hp > 0) rollCombatStatus(statuses, kind, this.elapsed, strong);
     if (ally) { ally.hp = hp; ally.invulnerableUntil = this.elapsed + .52; }
@@ -1185,11 +1543,15 @@ export class OutpostScene extends Phaser.Scene {
     }
     this.impulse(target, heading, stats.impulse, balance.player.mass);
     this.audio.play('hurt', target, this.pilot.body); this.burst(target, '#ff9f7e', 9);
-    if (!this.pilot.hp || this.partner && !this.partner.hp) this.complete('defeated');
+    if (this.pilots.some(pilot => !pilot.hp)) this.complete('defeated');
+  }
+
+  private armorMultiplier(pilot: Pilot) {
+    return pilot.gear.selected === 'armor' ? 1 - supportSpecs.armor.reduction : 1;
   }
 
   private playerActionStep(supportHeld: boolean) {
-    const hp = tickStatuses(this.pilot.statuses, this.elapsed, this.pilot.hp, balance.player.health);
+    const hp = tickStatuses(this.pilot.statuses, this.elapsed, this.pilot.hp, balance.player.health, this.armorMultiplier(this.pilot));
     if (hp < this.pilot.hp) { this.pilot.hp = hp; this.showHealthBar(); }
     if (!this.pilot.hp) { this.complete('defeated'); return; }
     const mods = statusModifiers(this.pilot.statuses, this.elapsed);
@@ -1253,14 +1615,15 @@ export class OutpostScene extends Phaser.Scene {
     if (!enemy.hp) { this.defeatEnemy(enemy, enemy.aim); return; }
     const effects = statusModifiers(enemy.statuses, this.elapsed);
     enemy.clock += timestep * effects.speed;
-    const slowing = this.elapsed < enemy.medicSlow ? medical.slow : 1;
+    const rush = this.stage.id === '1-1' && this.phase === 'defense' && relayRush.has(kind) ? 1.22 : 1;
+    const slowing = (this.elapsed < enemy.medicSlow ? medical.slow : 1) * rush;
     if (!effects.attack && enemy.state !== 'chase') {
       enemy.state = 'chase'; enemy.attackAt = enemy.clock + .55;
     }
     if (effects.stunned) { this.steer(body, enemy.aim, 0, .76); return; }
     const time = enemy.clock;
     const aggroRange = this.aggroRange();
-    const pursuitRange = aggroRange + (enemy.pursuing ? encounterRange.pursuitBuffer : 0);
+    const pursuitRange = aggroRange + (enemy.pursuing ? encounterRange.pursuitBuffer : 0) + (rush > 1 ? 70 : 0);
     const decision = this.enemyTarget(enemy, blockers, pursuitRange, targets);
     const { target } = decision;
     const separation = distance(target, body);
@@ -1269,7 +1632,7 @@ export class OutpostScene extends Phaser.Scene {
       enemy.waypoint = undefined;
       return;
     }
-    if (separation <= aggroRange) enemy.pursuing = true;
+    if (separation <= (rush > 1 ? pursuitRange : aggroRange)) enemy.pursuing = true;
     const range = ('kind' in target ? supportSpecs[target.kind].radius : balance.player.radius) + stats.radius;
     const heading = Math.atan2(target.y - body.y, target.x - body.x);
     const sight = decision.sight ?? openPath(body, target, blockers);
@@ -1327,14 +1690,14 @@ export class OutpostScene extends Phaser.Scene {
     }
     if (effects.attack && !attack && sight && separation <= range + 3 && enemy.attackAt < time) {
       this.takeHit(kind, heading, target, effects.outgoing);
-      enemy.attackAt = time + .72;
+      enemy.attackAt = time + .72 / rush;
     }
     if (this.elapsed < enemy.hitUntil || separation > pursuitRange) return;
     const retreat = attack?.style === 'shot' && sight && separation < attack.keepDistance;
     if (attack?.style === 'shot' && sight && !retreat && separation < attack.range) return;
     if (sight && openPath(body, target, blockers, stats.radius * .6)) enemy.waypoint = undefined;
     else if (!enemy.waypoint || distance(body, enemy.waypoint) < 6 || !openPath(body, enemy.waypoint, blockers, stats.radius * .45)) {
-      const flow = target === this.partner?.body ? this.partnerFlow : this.enemyFlow;
+      const flow = this.teammates.find(({ pilot }) => pilot.body === target)?.flow ?? this.enemyFlow;
       enemy.waypoint = flow?.waypoint(body, blockers, stats.radius);
     }
     const direction = enemy.waypoint && !retreat ? Math.atan2(enemy.waypoint.y - body.y, enemy.waypoint.x - body.x) : heading;
@@ -1350,7 +1713,7 @@ export class OutpostScene extends Phaser.Scene {
       const step = Math.min(bolt.left, bolt.speed * timestep);
       const dx = Math.cos(bolt.heading), dy = Math.sin(bolt.heading);
       const wall = rayDistance(bolt, dx, dy, step, blockers);
-      const targets = [this.pilot.body, this.ally && this.ally.hp > 0 ? this.ally.body : undefined, this.support.turret, this.support.drone];
+      const targets = [this.pilot.body, this.ally && this.ally.hp > 0 ? this.ally.body : undefined, ...this.activeDevices];
       let struck: Victim | undefined, nearest = wall;
       for (const target of targets) {
         if (!target) continue;
@@ -1395,9 +1758,10 @@ export class OutpostScene extends Phaser.Scene {
   private advanceStage(stage: ExpeditionMap) {
     this.transition(() => {
       const coop = this.integrated?.coop;
-      if (coop && !coop.checkpoint(stage.id)) return;
+      if (coop && !coop.checkpoint(stage.id, 'cruiser', this.crewLoadouts.slice(0, coop.players.length))) return;
       this.previousStage = { time: (this.previousStage?.time ?? 0) + this.elapsed, kills: (this.previousStage?.kills ?? 0) + this.defeated };
       this.stage = stage;
+      this.inCruiser = true;
       this.showIntro = true;
       this.restartScene();
     });
@@ -1407,8 +1771,7 @@ export class OutpostScene extends Phaser.Scene {
     const { relayAccess, lift } = this.stage;
     const defense = stageDefense[this.stage.id];
     if (this.phase === 'defense' && defense) {
-      if (distance(this.pilot.body, relayAccess) <= balance.relay.defenseRadius ||
-        this.partner && distance(this.partner.body, relayAccess) <= balance.relay.defenseRadius) this.relayTime += timestep;
+      if (this.pilots.some(pilot => distance(pilot.body, relayAccess) <= balance.relay.defenseRadius)) this.relayTime += timestep;
       const wave = defense.waves[this.wave];
       if (wave && this.relayTime >= wave.at) {
         this.callReinforcements(wave.kinds);
@@ -1416,8 +1779,8 @@ export class OutpostScene extends Phaser.Scene {
       }
       if (this.relayTime + 1e-7 >= this.defenseDuration()) this.openGate();
     }
-    if (this.phase !== 'evacuate' || distance(this.pilot.body, lift) >= 23) return;
-    if (this.partner && distance(this.partner.body, lift) >= 65) return;
+    if (this.phase !== 'evacuate' || !this.pilots.some(pilot => distance(pilot.body, lift) < 23)) return;
+    if (this.pilots.some(pilot => distance(pilot.body, lift) >= 65)) return;
     if (this.stage.id === '1-2' && (this.resident?.state !== 'following' || distance(this.resident.body, lift) >= 37)) return;
     const next = nextStage[this.stage.id];
     if (next) this.advanceStage(next);
@@ -1433,7 +1796,7 @@ export class OutpostScene extends Phaser.Scene {
     const scan = this.scan;
     if (!scan || this.phase !== 'approach') return;
     const walls = this.walls().filter(box => box !== scan.point.bounds);
-    if (![this.lead, this.partner].some(pilot => pilot && distance(pilot.body, scan.point) <= observationScan.radius &&
+    if (!this.pilots.some(pilot => distance(pilot.body, scan.point) <= observationScan.radius &&
       openPath(pilot.body, scan.point, walls))) return;
     scan.time += timestep;
     if (scan.time + 1e-7 < observationScan.duration) return;
@@ -1450,11 +1813,11 @@ export class OutpostScene extends Phaser.Scene {
   private reinforce(blockers: Box[]) {
     const walls = this.walls();
     this.enemyFlow.update(this.pilot.body, !!this.securityGate, walls);
-    const partner = this.partner;
-    if (partner) this.partnerFlow?.update(partner.body, !!this.securityGate, walls);
+    for (const { pilot, flow } of this.teammates) flow.update(pilot.body, !!this.securityGate, walls);
     const escort = this.resident?.state === 'following';
     const table = partyEncounter(this.stage.id, this.encounterPartySize, escort);
-    const party = this.ally && this.ally.hp > 0 ? [this.pilot.body, this.ally.body] : [this.pilot.body];
+    const party = this.pilots.map(pilot => pilot.body);
+    if (this.ally && this.ally.hp > 0) party.push(this.ally.body);
     const outside = partyOutsideArrival(this.stage.landing, party);
     if (this.encounters.updateArrival(this.elapsed, outside, table.firstAt)) {
       const patrols = this.stage.patrols.filter(point => distance(point, this.stage.landing) >= arrivalRadius);
@@ -1464,18 +1827,23 @@ export class OutpostScene extends Phaser.Scene {
     const camera = this.displayCamera();
     const lampReach = rayDistance(this.pilot.body, Math.cos(this.pilot.aim), Math.sin(this.pilot.aim), 8, blockers);
     const lamp = onRay(this.pilot.body, this.pilot.aim, Math.max(0, lampReach - .15));
-    const flares = this.support.flares.map(flare => flarePoseAt(flare, this.elapsed).base);
+    const flares = this.activeFlares.map(flare => flarePoseAt(flare, this.elapsed).base);
     const lit = (point: Point) =>
       this.pilot.flashlightOn && flashlightLevel(lamp, this.pilot.aim, point) > .02 && openPath(lamp, point, blockers) ||
       flares.some(flare => distance(flare, point) < supportSpecs.flare.radius && openPath(flare, point, blockers)) ||
       this.traces.some(trace => distanceToLight(point, trace.from, trace.to) < 19 && openPath(trace.from, point, blockers));
     const hidden = (point: Point) => concealed(point, camera, this.pilot.body, blockers, lit);
-    const partnerCamera = partner && cameraView({ x: partner.body.x - screen.width / 2, y: partner.body.y - screen.height / 2 }, 1, this.stage.world);
+    const guests = this.teammates.map(({ pilot }) => ({ pilot, camera: cameraView({
+      x: pilot.body.x - screen.width / 2, y: pilot.body.y - screen.height / 2,
+    }, 1, this.worldBounds) }));
+    const hiddenFromCrew = (point: Point) => hidden(point) && guests.every(({ pilot, camera }) =>
+      concealed(point, camera, pilot.body, blockers, probe =>
+        lit(probe) || pilot.flashlightOn && flashlightLevel(pilot.body, pilot.aim, probe) > .02 && openPath(pilot.body, probe, blockers)));
 
     this.enemies = this.enemies.filter(enemy => {
-      if (!enemy.reinforcement || distance(enemy.body, this.pilot.body) < encounterRange.retire || !hidden(enemy.body) ||
+      if (!enemy.reinforcement || party.some(body => distance(enemy.body, body) < encounterRange.retire) || !hiddenFromCrew(enemy.body) ||
         this.resident?.state === 'following' && distance(enemy.body, this.resident.body) < encounterRange.approach) return true;
-      if (this.pilot.medicalBeam?.target === enemy) this.pilot.medicalBeam = undefined;
+      for (const pilot of this.pilots) if (pilot.medicalBeam?.target === enemy) pilot.medicalBeam = undefined;
       enemy.body.destroy();
       return false;
     });
@@ -1483,12 +1851,10 @@ export class OutpostScene extends Phaser.Scene {
       const radius = balance[kind].radius;
       const site = this.enemyFlow.spawnPoint(this.pilot.body, encounterRange.safe, this.aggroRange(), point =>
         distance(point, this.stage.landing) >= arrivalRadius &&
-        (party.length === 1 || distance(point, party[1]) > 96) &&
+        party.slice(1).every(body => distance(point, body) > 96) &&
         (!this.resident || distance(point, this.resident.body) > escortChase.spawnClearance) &&
         this.enemies.every(enemy => distance(point, enemy.body) > radius + balance[enemy.kind].radius + 14) &&
-        blockers.every(box => blockerClearance(point, box) > radius + 2) && hidden(point) &&
-        (!partner || !partnerCamera || concealed(point, partnerCamera, partner.body, blockers, probe =>
-          lit(probe) || partner.flashlightOn && flashlightLevel(partner.body, partner.aim, probe) > .02 && openPath(partner.body, probe, blockers))));
+        blockers.every(box => blockerClearance(point, box) > radius + 2) && hiddenFromCrew(point));
       if (!site) return false;
       this.spawn(kind, site, true);
       return true;
@@ -1570,28 +1936,32 @@ export class OutpostScene extends Phaser.Scene {
     if (this.story || this.transitioning) return;
     this.elapsed += timestep;
     if (this.activeChallenge && distance(this.lead.body, this.activeChallenge.location) > this.activeChallenge.reach) this.closeChallenge();
-    this.advanceScan();
-    this.updateRelay();
+    if (!this.inCruiser) {
+      this.advanceScan();
+      this.updateRelay();
+    }
     if (this.finished() || this.transitioning) return;
-    const { x, y, held } = this.localInput();
+    const { x, y, held } = this.deckMenu ? { x: 0, y: 0, held: 0 } : this.localInput();
     const motion = this.advancePilot(x, y, held, this.aimPoint());
     if (!motion) return;
-    let partnerMotion: typeof motion | undefined;
-    if (this.partner) {
-      const input = this.integrated?.coop?.receiveInput();
-      partnerMotion = this.withPartner(() => {
-        this.guestAim = input?.aim ?? onRay(this.pilot.body, this.pilot.aim, 100);
+    const motions = new Map([[this.lead, motion]]);
+    for (const { role, pilot } of this.teammates) {
+      const input = this.integrated?.coop?.receiveInput(role);
+      const movement = this.withPilot(pilot, () => {
+        this.remoteAim = input?.aim ?? onRay(pilot.body, pilot.aim, 100);
+        if (this.inCruiser && input?.deck) this.applyDeckCommand(pilot, input.deck);
         this.applyCommands(input?.pressed ?? 0);
         for (const slot of slots) {
           const button = pilotKeys[slot];
           const held = Boolean(input && input.held & button);
           const tapped = Boolean(input && input.pressed & button);
-          if (tapped || held && !this.pilot.triggers[slot].held) this.requestSwap(slot);
-          this.pilot.triggers[slot] = { held, tapped: tapped || this.pilot.triggers[slot].tapped };
+          if (tapped || held && !pilot.triggers[slot].held) this.requestSwap(slot);
+          pilot.triggers[slot] = { held, tapped: tapped || pilot.triggers[slot].tapped };
         }
-        return this.advancePilot(input?.x ?? 0, input?.y ?? 0, input?.held ?? 0, this.guestAim);
+        return this.advancePilot(input?.x ?? 0, input?.y ?? 0, input?.held ?? 0, this.remoteAim);
       });
-      if (!partnerMotion) return;
+      if (!movement) return;
+      motions.set(pilot, movement);
     }
     this.traces = this.traces.filter(trace => (trace.life -= timestep) > 0);
     this.muzzleLights = this.muzzleLights.filter(flash => (flash.life -= timestep) > 0);
@@ -1600,12 +1970,15 @@ export class OutpostScene extends Phaser.Scene {
       return (spark.life -= timestep) > 0;
     });
     this.updateBallistics();
+    this.updateFieldShots();
     const blockers = this.blockerBoxes();
-    this.reinforce(blockers);
-    this.support.update(this.elapsed, timestep, (this.dronePilot ?? this.lead).body, this.enemies.map(enemy => enemy.body), blockers, (kind, unit, heading, shot) => {
+    if (!this.inCruiser) this.reinforce(blockers);
+    const living = this.enemies.map(enemy => enemy.body);
+    for (const pilot of this.pilots) pilot.gear.update(this.elapsed, timestep, pilot.body, living, blockers, (kind, unit, heading, shot) => {
       const pose = supportPose(unit, unit.heading, kind, this.elapsed, unit.firedAt);
       const { point, blocked, target } = this.muzzleClearance(unit, pose.ground);
-      const impact = motion.outgoing === 1 ? shot.impact : { ...shot.impact, damage: shot.impact.damage * motion.outgoing };
+      const outgoing = motions.get(pilot)?.outgoing ?? 1;
+      const impact = outgoing === 1 ? shot.impact : { ...shot.impact, damage: shot.impact.damage * outgoing };
       if (blocked) this.impactShot(point, heading, impact, target, pose.lift);
       else this.fireBullet(point, heading, { ...shot, impact }, pose.lift);
       this.muzzleLights.push({ origin: point, point: pose.muzzle, emitter: { x: unit.x, y: unit.y },
@@ -1616,40 +1989,52 @@ export class OutpostScene extends Phaser.Scene {
     }, unit => this.audio.play('turretDetect', unit, this.pilot.body, deviceVolume * (unit.kind === 'turret' ? 1 : .64)),
     unit => this.playDeviceRecall(unit));
     this.updateFlareBodies();
-    const { turret, drone } = this.support;
-    this.audio.syncDevices(turret && this.elapsed >= turret.readyAt ? turret : undefined,
-      drone && this.elapsed >= drone.readyAt ? drone : undefined, this.pilot.body);
+    const devices = this.activeDevices;
+    this.audio.syncDevices(devices.find(unit => unit.kind === 'turret' && this.elapsed >= unit.readyAt),
+      devices.find(unit => unit.kind === 'drone' && this.elapsed >= unit.readyAt), this.pilot.body);
+    this.updateSupportFields(blockers);
     this.advanceBolts(blockers);
     if (this.transitioning) return;
-    if (!this.partner) this.advanceAlly(blockers);
+    if (this.ally) this.advanceAlly(blockers);
     if (this.trainingDummy) this.trainingDummy.hp = tickStatuses(this.trainingDummy.statuses, this.elapsed, this.trainingDummy.hp, balance.player.health);
     this.rings = this.rings.filter(ring => (ring.life -= timestep) > 0);
     this.fallen = this.fallen.filter(enemy => this.elapsed - enemy.at < balance.fallen.duration);
-    const targets: Victim[] = [this.lead.body];
+    const targets: Victim[] = this.pilots.map(pilot => pilot.body);
     if (this.ally && this.ally.hp > 0) targets.push(this.ally.body);
-    if (turret) targets.push(turret);
-    if (drone) targets.push(drone);
+    targets.push(...devices);
     for (const enemy of [...this.enemies]) {
       if (this.finished() || this.transitioning) break;
       this.advanceEnemy(enemy, blockers, targets);
     }
-    const before = { x: this.pilot.body.x, y: this.pilot.body.y };
-    this.previousPositions.set(this.pilot.body, before);
+    for (const { body } of this.pilots) this.previousPositions.set(body, { x: body.x, y: body.y });
     if (this.ally) this.previousPositions.set(this.ally.body, { x: this.ally.body.x, y: this.ally.body.y });
     for (const { body } of this.enemies) this.previousPositions.set(body, { x: body.x, y: body.y });
     for (const { body } of this.props) this.previousPositions.set(body, { x: body.x, y: body.y });
     this.matter.world.step(timestep * 1000);
     this.advanceResident(blockers);
-    this.advanceGait(this.lead, before, motion);
-    if (this.partner && partnerMotion) this.advanceGait(this.partner, this.previousPositions.get(this.partner.body)!, partnerMotion);
+    for (const [pilot, movement] of motions) this.advanceGait(pilot, this.previousPositions.get(pilot.body)!, movement);
     this.previousCamera = { ...this.cameraPosition };
     this.follow(.16);
   }
 
-  private withPartner<T>(run: () => T) {
-    this.pilot = this.partner!;
+  private withPilot<T>(pilot: Pilot, run: () => T) {
+    const previous = this.pilot;
+    this.pilot = pilot;
     try { return run(); }
-    finally { this.pilot = this.lead; }
+    finally { this.pilot = previous; }
+  }
+
+  private updateSupportFields(blockers: readonly Box[]) {
+    this.supportFields = this.supportFields.filter(field => field.kind === 'ammo' ? field.uses > 0 : this.elapsed < field.until);
+    for (const field of this.supportFields) {
+      if (field.kind !== 'life') continue;
+      for (const pilot of this.pilots) {
+        if (!pilot.hp || pilot.hp >= balance.player.health || distance(field, pilot.body) > supportSpecs.life.radius ||
+            !openPath(field, pilot.body, blockers)) continue;
+        pilot.hp = Math.min(balance.player.health, pilot.hp + supportSpecs.life.healPerSecond * balance.player.health * timestep);
+        if (!pilot.healthBar) this.withPilot(pilot, () => this.showHealthBar());
+      }
+    }
   }
 
   private advanceGait(pilot: Pilot, before: Point, motion: { speed: number; rolling: boolean }) {
@@ -1661,11 +2046,12 @@ export class OutpostScene extends Phaser.Scene {
   }
 
   private updateFlareBodies() {
+    const flares = this.activeFlares;
     for (const [flare, body] of this.flareBodies) {
-      if (this.support.flares.includes(flare)) continue;
+      if (flares.includes(flare)) continue;
       body.destroy(); this.flareBodies.delete(flare);
     }
-    for (const flare of this.support.flares) {
+    for (const flare of flares) {
       if (this.elapsed < flare.litAt || this.flareBodies.has(flare)) continue;
       const body = this.makeBody(flare.to, .14, { type: 'circle', radius: 4.5 });
       const heading = Math.atan2(flare.to.y - flare.from.y, flare.to.x - flare.from.x);
@@ -1689,6 +2075,10 @@ export class OutpostScene extends Phaser.Scene {
       if (this.remoteView) this.paintReplica();
       else this.paintExpedition(opacity);
     }
+    if (this.showTouchControls && this.live && !this.restartQueued && !this.story && !this.deckMenu && !this.activeChallenge &&
+        !this.finished() && (!this.remoteView || this.remoteFrame?.world)) {
+      this.touch.paint(this.hud, this.storyLanguage, this.mapOpen ? 'map' : 'field');
+    }
     if (opacity > 0) {
       this.hud.save();
       this.hud.resetTransform();
@@ -1711,14 +2101,14 @@ export class OutpostScene extends Phaser.Scene {
     return {
       player: { ...this.visualPosition(pilot.body), kind: pilot.kind, aim: pilot.aim, hit: Math.max(0, pilot.invulnerableUntil - this.elapsed - .26),
         stride: Math.hypot(velocity.x, velocity.y), pose: recoil > .4 ? 3 : undefined, statuses: activeStatuses(pilot.statuses, this.elapsed) },
-      hp: pilot.hp, showHealth: !!pilot.healthBar || pilot === this.partner && pilot.invulnerableUntil > this.elapsed,
+      hp: pilot.hp, showHealth: !!pilot.healthBar || pilot !== this.lead && pilot.invulnerableUntil > this.elapsed,
       selected: pilot.selected, guns: pilot.guns, flashlightOn: pilot.flashlightOn, actionTime: pilot.actionTime,
       walkFrame: pilot.walkFrame, knifeEquipped: pilot.knifeEquipped,
       roll: roll && { heading: roll.heading,
         frame: roll.stage === 'moving' ? Math.min(4, Math.floor(rollTime / spec.duration * 5)) : rollTime < spec.recovery * .47 ? 4 : 5 },
       swapping: pilot.swap && { from: pilot.swap.from, to: pilot.swap.to,
         progress: Math.min(1, Math.max(0, (pilot.actionTime - pilot.swap.startedAt) / swapDuration)) },
-      slash: pilot.slash && { heading: pilot.slash.heading, direction: pilot.slash.direction,
+      slash: pilot.slash && { weapon: pilot.slash.weapon, heading: pilot.slash.heading, direction: pilot.slash.direction,
         progress: Math.min(1, (pilot.actionTime - pilot.slash.startedAt) / knife.duration),
         settle: Math.max(0, (pilot.actionTime - pilot.slash.startedAt - knife.duration) / knife.recovery) },
       reload: held.reloadAt === undefined ? undefined : Math.min(1, (pilot.actionTime - held.reloadAt) / weapons[held.weapon].reload),
@@ -1766,7 +2156,7 @@ export class OutpostScene extends Phaser.Scene {
         aim: enemy.aim, stride: enemy.stride, hit: 0, pose: enemy.pose, poseTime: enemy.poseTime, fallen: age });
     }
     const lead = this.pilotFrame(this.lead);
-    const guest = this.partner ? this.pilotFrame(this.partner) : undefined;
+    const crew = this.teammates.map(({ pilot }) => this.pilotFrame(pilot));
     const ally = this.ally;
     const allyArt = ally ? { ...this.visualPosition(ally.body), kind: ally.kind, aim: ally.aim, hp: ally.hp,
       stride: Math.hypot(ally.body.getVelocity().x, ally.body.getVelocity().y), hit: Math.max(0, ally.invulnerableUntil - this.elapsed - .26),
@@ -1776,7 +2166,7 @@ export class OutpostScene extends Phaser.Scene {
     const resident = this.resident;
     const turretDeploy = this.pilot.turretDeploy;
     const frame: Frame = {
-      ...lead, language: this.storyLanguage, actors, props, ally: allyArt, allyKit: guest, dummy,
+      ...lead, language: this.storyLanguage, actors, props, ally: allyArt, crew, dummy,
       resident: resident ? { ...this.visualPosition(resident.body), state: resident.state, hiding: resident.hiding, moving: resident.moving } : undefined,
       completedStations: this.completedStations,
       scan: this.scan && this.phase === 'approach' ? { point: this.scan.point, progress: Math.min(1, this.scan.time / observationScan.duration) } : undefined,
@@ -1784,24 +2174,29 @@ export class OutpostScene extends Phaser.Scene {
       blockers, warnings, aim: this.screenAim(camera), mapMode: this.mapMode, mapLayer: this.mapFade.layer,
       phase: this.phase, hitTint: hit?.tint ?? 0,
       blockedStatus: this.pilot.blockedStatus, reducedMotion: this.reducedMotion.matches,
-      groundArms: this.groundArms, pointerInside: this.pointerInside,
+      groundArms: this.groundArms, pointerInside: this.usingTouch ? this.touch.aiming : this.pointerInside,
       gateTravel: this.gateOpenedAt ? Phaser.Math.Clamp((this.elapsed - this.gateOpenedAt) / .36, 0, 1) : 0,
       charge: Math.min(1, this.relayTime / this.defenseDuration()),
       time: this.elapsed, sparks: this.sparks, traces: this.traces, selection: this.selection(),
       missionTime: (this.previousStage?.time ?? 0) + this.elapsed, missionKills: (this.previousStage?.kills ?? 0) + this.defeated,
       bullets: this.bullets, spentMetal: this.spentMetal, bolts: this.bolts, rings: this.rings,
       supplies: this.supplies, challenge: this.activeChallenge?.game, challengeLayer: this.challengeFade.layer,
-      support: this.support, turretHold: this.pilot.turretHold / supportSpecs.turret.pickup,
-      turretDeploy: turretDeploy ? { ...turretSite(this.pilot.body, turretDeploy.heading, blockers, turretDeploy.point, this.stage.walkable),
+      fieldShots: this.fieldShots.map(({ x, y, weapon, born, rising, target, next }) => ({
+        x, y, weapon, age: this.elapsed - born, rising,
+        flight: target ? Phaser.Math.Clamp((this.elapsed - born) / (next - born), 0, 1) : undefined,
+      })),
+      support: this.support, devices: this.activeDevices.map(unit => ({
+        ...unit, charge: this.pilots.find(pilot => pilot.gear[unit.kind] === unit)!.gear.chargeRatio(unit.kind),
+      })), flares: this.activeFlares, supportFields: this.supportFields, turretHold: this.pilot.turretHold / supportSpecs.turret.pickup,
+      turretDeploy: turretDeploy ? { ...turretSite(this.pilot.body, turretDeploy.heading, blockers, turretDeploy.point, this.walkable),
         heading: turretDeploy.heading, progress: turretDeploy.time / supportSpecs.turret.deploy } : undefined,
       muzzleLights: this.muzzleLights, lighting: this.lighting, shadowMode: this.shadowMode, externalResult: !!this.integrated,
     };
     this.renderOutpost(frame, camera, this.pixelStep);
-    if (guest && this.live && this.canPublish()) {
-      const target = this.withPartner(() => this.selection());
-      guest.selection = target && (target.kind === 'station' || target.kind === 'weapon' ? target :
-        { kind: target.kind, point: { x: target.point.x, y: target.point.y } });
-      this.publish({ stage: this.stage.id, opacity, world: this.packWorld(frame, lead, guest) });
+    if (this.inCruiser) this.paintCruiserMenu(frame, camera, this.crewLoadouts[0]);
+    if (crew.length && this.live && this.canPublish()) {
+      this.publish({ stage: this.stage.id, opacity, cruiser: this.inCruiser ? true : undefined,
+        world: this.packWorld(frame, [lead, ...crew]) });
     }
   }
 
@@ -1817,82 +2212,86 @@ export class OutpostScene extends Phaser.Scene {
     this.integrated?.coop?.sendFrame(frame);
   }
 
-  private packWorld(frame: Frame, host: PilotFrame, guest: PilotFrame): ExpeditionWorld {
-    const support = frame.support;
+  private packWorld(frame: Frame, frames: PilotFrame[]): ExpeditionWorld {
+    const crew = this.pilots;
+    const mounts = new Map<Gun, WeaponMount>();
+    for (const [seat, { guns }] of crew.entries()) for (const slot of slots) mounts.set(guns[slot], { seat, slot });
     const packDevice = (unit?: Emplacement) => {
       if (!unit) return;
       const { kind, x, y, hitUntil, readyAt, heading, firedAt, alert } = unit;
       return { kind, x, y, hitUntil, readyAt, heading, firedAt: Number.isFinite(firedAt) ? firedAt : -1e6, alert };
     };
-    const gear: VisualGear = { selected: support.selected, stock: support.stock, turretAmmo: support.turretAmmo,
-      turret: packDevice(support.turret), drone: packDevice(support.drone),
-      charge: { turret: support.chargeRatio('turret'), drone: support.chargeRatio('drone') },
-      flares: support.flares.slice(-20).map(({ ground, ...flare }) => ({
-        ...flare, ground: ground && { x: ground.x, y: ground.y, rotation: ground.rotation },
-      })) };
+    const packFlare = ({ ground, ...flare }: Flare) => ({
+      ...flare, ground: ground && { x: ground.x, y: ground.y, rotation: ground.rotation },
+    });
     const stations: readonly StageStation[] = 'stations' in this.stage ? this.stage.stations : [];
-    const packPilot = (pilot: PilotFrame): PilotFrame => {
+    const packPilot = (pilot: PilotFrame, index: number) => {
+      const owner = crew[index];
+      const support = owner.gear;
+      const target = this.withPilot(owner, () => this.selection());
+      const selection = target && (target.kind === 'station' || target.kind === 'weapon' ? target :
+        { kind: target.kind, point: { x: target.point.x, y: target.point.y } });
+      const gear: VisualGear = { selected: support.selected, stock: support.stock, turretAmmo: support.turretAmmo,
+        charge: { turret: support.chargeRatio('turret'), drone: support.chargeRatio('drone') } };
       const clean = (gun: Gun) => ({ ...gun, firedAt: Number.isFinite(gun.firedAt) ? gun.firedAt : -1e6 });
-      return { ...pilot, guns: { primary: clean(pilot.guns.primary), sidearm: clean(pilot.guns.sidearm) } };
+      return { ...pilot, gear, selection, loadout: this.crewLoadouts[index], guns: { primary: clean(pilot.guns.primary), sidearm: clean(pilot.guns.sidearm) } };
     };
     const { phase, charge, gateTravel, time, missionTime, missionKills, props, resident, groundArms, rings } = frame;
-    return { phase, charge, gateTravel, time, missionTime, missionKills, props, resident, groundArms, gear,
+    return { phase, charge, gateTravel, time, missionTime, missionKills, props, resident, groundArms,
       noticeCopy: frame.notice ? this.notice?.message : undefined,
+      supportFields: frame.supportFields, fieldShots: frame.fieldShots, flares: frame.flares.slice(-24).map(packFlare),
+      devices: frame.devices.map(unit => ({ ...packDevice(unit)!, charge: unit.charge })),
       mapStations: stations.flatMap((point, i) => frame.completedStations.has(point) ? [i] : []),
-      caches: this.stage.caches.flatMap((point, i) => frame.supplies.has(point) ? [i] : []),
-      host: packPilot(host), guest: packPilot(guest), actors: frame.actors.slice(0, 60), warnings: frame.warnings.slice(0, 36),
-      traces: frame.traces.slice(-16), bullets: frame.bullets.slice(-28), rings: rings.slice(-12),
-      muzzleLights: frame.muzzleLights.slice(-20).map(({ gun: _gun, ...light }) => light),
+      caches: (this.inCruiser ? [cruiserCache] : this.stage.caches).flatMap((point, i) => frame.supplies.has(point) ? [i] : []),
+      crew: frames.map(packPilot), actors: frame.actors.slice(0, 60), warnings: frame.warnings.slice(0, 36),
+      traces: frame.traces.slice(-12).map(trace => ({ ...trace, mount: mounts.get(trace.gun) })), bullets: frame.bullets.slice(-24).map(({ x, y, heading, lift, traveled, impact }) => ({ x, y, heading, lift, traveled, impact: { color: impact.color } })), rings: rings.slice(-12),
+      muzzleLights: frame.muzzleLights.slice(-20).map(({ gun, ...light }) => ({ ...light, mount: gun && mounts.get(gun) })),
       bolts: frame.bolts.slice(-26).map(({ x, y, heading, color, lift }) => ({ x, y, heading, color, lift })),
     };
   }
 
   private paintReplica() {
     const world = this.remoteFrame?.world;
-    if (!world) return;
-    const position = this.remotePosition ?? world.guest.player;
+    const own = world?.crew[this.localSeat];
+    if (!world || !own) return;
+    const position = this.remotePosition ?? own.player;
     const { stage, mapMode } = this;
     const camera = cameraView({ x: position.x - screen.width * this.cameraSpan / 2,
-      y: position.y - screen.height * this.cameraSpan / 2 }, this.cameraSpan, stage.world);
+      y: position.y - screen.height * this.cameraSpan / 2 }, this.cameraSpan, this.worldBounds);
     this.cameraPosition = { x: camera.x, y: camera.y };
     this.previousCamera = this.cameraPosition;
     const stations: readonly StageStation[] = 'stations' in stage ? stage.stations : [];
-    const { gear } = world;
-    const selection = world.guest.selection;
-    const player = { ...world.guest.player, ...position };
-    if (this.pointerSeen && !world.guest.roll && !world.guest.slash) {
-      const aim = projectToWorld(this.pointerPosition(this.input.activePointer), camera);
+    const { gear, selection } = own;
+    const player = { ...own.player, ...position };
+    const touchOrMouse = this.pointerAim();
+    if (touchOrMouse && !own.roll && !own.slash) {
+      const aim = projectToWorld(touchOrMouse, camera);
       player.aim = Math.atan2(aim.y - (player.y - 12), aim.x - player.x);
     }
     const linkedStation = selection?.kind === 'station' && stations.find(point => point.x === selection.point.x && point.y === selection.point.y);
-    const frame: Frame = { ...world, ...world.guest, language: this.storyLanguage, player, allyKit: world.host, ally: { ...world.host.player, hp: world.host.hp },
-      blockers: combineBlockers(world.gateTravel > 0 || world.phase === 'evacuate' || world.phase === 'cleared' ? stage.obstacles :
+    const frame: Frame = { ...world, ...own, language: this.storyLanguage, player, crew: world.crew.filter(pilot => pilot !== own),
+      blockers: combineBlockers(this.inCruiser ? cruiserWalls : world.gateTravel > 0 || world.phase === 'evacuate' || world.phase === 'cleared' ? stage.obstacles :
         this.closedWallGeometry, world.props.map(prop => prop.bounds)),
       support: { ...gear, chargeRatio: kind => gear.charge[kind] },
-      supplies: new Set(stage.caches.filter((_, i) => world.caches.includes(i))),
+      supplies: new Set((this.inCruiser ? [cruiserCache] : stage.caches).filter((_, i) => world.caches.includes(i))),
       completedStations: new Set(stations.filter((_, i) => world.mapStations.includes(i))),
       selection: selection?.kind === 'station' ? linkedStation ? { kind: 'station', point: linkedStation } : undefined : selection,
       notice: world.noticeCopy && sceneText[this.storyLanguage](...world.noticeCopy),
-      aim: this.pointerSeen ? this.pointerPosition(this.input.activePointer) : projectToScreen(onRay(player, player.aim, 85), camera),
-      pointerInside: this.pointerInside, mapMode, mapLayer: this.mapFade.layer, reducedMotion: this.reducedMotion.matches,
+      aim: touchOrMouse ?? projectToScreen(onRay(player, player.aim, 85), camera),
+      pointerInside: this.usingTouch ? this.touch.aiming : this.pointerInside, mapMode, mapLayer: this.mapFade.layer, reducedMotion: this.reducedMotion.matches,
       hitTint: player.hit * 1.8, sparks: [], spentMetal: [], turretHold: 0,
       lighting: this.lighting, shadowMode: this.shadowMode, externalResult: true };
     this.renderOutpost(frame, camera, this.pixelStep);
+    if (this.inCruiser) this.paintCruiserMenu(frame, camera, own.loadout);
   }
 
   private updateReplica(delta: number) {
     const link = this.integrated?.coop;
     if (!link) return;
-    const nextId = link.stage();
-    if (nextId !== this.stage.id && !this.restartQueued) {
-      this.stage = expeditionStages[nextId];
-      this.showIntro = true;
-      this.restartScene();
-      return;
-    }
+    if (this.syncSceneFromRoom(link)) return;
     if (this.restartQueued) return;
     const received = link.receiveFrame();
-    if (received && received.stage === this.stage.id && received !== this.remoteFrame) {
+    if (received && received.stage === this.stage.id && !!received.cruiser === this.inCruiser && received !== this.remoteFrame) {
       const previous = this.remoteFrame?.world;
       const current = received.world;
       this.remoteFrame = received;
@@ -1903,48 +2302,55 @@ export class OutpostScene extends Phaser.Scene {
         this.story = undefined;
         if (!previous) { this.clearInput(); this.game.canvas.style.cursor = ''; }
         else {
-          for (const side of ['guest', 'host'] as const) {
-            const pilot = current[side], old = previous[side];
+          for (const [seat, pilot] of current.crew.entries()) {
+            const old = previous.crew[seat];
             for (const slot of slots) {
               const gun = pilot.guns[slot];
               if (gun.firedAt >= 0 && gun.firedAt > old.guns[slot].firedAt) {
-                this.audio.play(gun.weapon === 'medical' ? 'medicalPulse' : gun.weapon, pilot.player, current.guest.player);
+                this.audio.play(weapons[gun.weapon].sound, pilot.player, current.crew[this.localSeat].player);
               }
             }
           }
-          if (current.guest.hp < previous.guest.hp) this.audio.play('hurt');
-          if (current.missionKills > previous.missionKills) this.audio.play('hit', current.guest.player, current.guest.player, .48);
+          if (current.crew[this.localSeat].hp < previous.crew[this.localSeat].hp) this.audio.play('hurt');
+          if (current.missionKills > previous.missionKills) this.audio.play('hit', current.crew[this.localSeat].player, current.crew[this.localSeat].player, .48);
         }
       }
     }
     if (!this.remoteFrame) return;
     const target = this.remoteFrame.opacity;
     this.remoteOpacity += Math.sign(target - this.remoteOpacity) * Math.min(Math.abs(target - this.remoteOpacity), delta / 115);
-    const player = this.remoteFrame.world?.guest.player;
-    if (!player || link.finished()) return;
+    const own = this.remoteFrame.world?.crew[this.localSeat];
+    if (!own || link.finished()) return;
+    const { player } = own;
     const pos = this.remotePosition;
     const weight = 1 - Math.exp(-delta / 35);
     this.remotePosition = pos && distance(pos, player) < 72 ? {
       x: Phaser.Math.Linear(pos.x, player.x, weight), y: Phaser.Math.Linear(pos.y, player.y, weight),
     } : { x: player.x, y: player.y };
-    if (Phaser.Input.Keyboard.JustDown(this.keyboard.TAB)) this.toggleMap();
+    if ((Phaser.Input.Keyboard.JustDown(this.keyboard.TAB) || this.touch.consumeMap()) && !this.deckMenu) this.toggleMap();
+    if (this.inCruiser && Phaser.Input.Keyboard.JustDown(this.keyboard.ESC)) this.deckMenu = undefined;
     if (this.mapOpen || isPageControl(document.activeElement)) this.clearInput();
     const input = this.localInput();
-    this.pressed |= this.readPressed() | (this.pilot.rollRequested ? pilotKeys.roll : 0);
+    const pressed = this.readPressed();
+    if (this.inCruiser && !this.mapOpen && pressed & pilotKeys.interact && (this.deckMenu || !own.selection && sectionNearby(this.remotePosition))) {
+      this.toggleDeckMenu(this.remotePosition);
+    } else if (!this.deckMenu) this.pressed |= pressed | (this.pilot.rollRequested ? pilotKeys.roll : 0);
     for (const slot of slots) if (this.pilot.triggers[slot].tapped) this.pressed |= pilotKeys[slot];
     this.pilot.rollRequested = false;
     for (const slot of slots) this.pilot.triggers[slot].tapped = false;
     const now = performance.now();
     if (now - this.lastNetworkSend < this.integrated!.interval() || !link.linked()) return;
-    const pointer = this.pointerSeen ? this.pointerPosition(this.input.activePointer) : undefined;
+    const pointer = this.pointerAim();
     const body = this.remotePosition;
     const camera = cameraView({ x: body.x - screen.width * this.cameraSpan / 2,
-      y: body.y - screen.height * this.cameraSpan / 2 }, this.cameraSpan, this.stage.world);
+      y: body.y - screen.height * this.cameraSpan / 2 }, this.cameraSpan, this.worldBounds);
     const aim = pointer ? projectToWorld(pointer, camera) : onRay(body, player.aim, 90);
-    const command = this.mapOpen ? { x: 0, y: 0, held: 0, pressed: 0, aim } as const : { ...input, pressed: this.pressed, aim };
-    if (link.sendInput(command)) {
+    const command = this.mapOpen || this.deckMenu ? { x: 0, y: 0, held: 0, pressed: 0, aim } as const : { ...input, pressed: this.pressed, aim };
+    const deck = this.deckCommand;
+    if (link.sendInput({ ...command, deck })) {
       this.lastNetworkSend = now;
       this.pressed = 0;
+      this.deckCommand = undefined;
     }
   }
 
@@ -1975,12 +2381,16 @@ export class OutpostScene extends Phaser.Scene {
     }
     if (this.integrated?.ended()) { this.stopFiring(); return; }
     const key = this.keyboard;
-    const close = justDown(key.ESC), map = justDown(key.TAB);
+    const close = justDown(key.ESC), map = justDown(key.TAB) || this.touch.consumeMap();
     if (this.activeChallenge) {
       if (close) this.closeChallenge();
     } else {
-      if (map) this.toggleMap();
-      this.applyCommands(this.readPressed());
+      if (map && !this.deckMenu) this.toggleMap();
+      const pressed = this.readPressed();
+      if (this.inCruiser && close && this.deckMenu) this.deckMenu = undefined;
+      else if (this.inCruiser && !this.mapOpen && pressed & pilotKeys.interact && (this.deckMenu || !this.selection() && sectionNearby(this.lead.body))) {
+        this.toggleDeckMenu(this.lead.body);
+      } else if (!this.deckMenu) this.applyCommands(pressed);
     }
     this.accumulator += frameMs / 1000;
     while (this.accumulator >= timestep && !this.finished() && !this.transitioning) {
@@ -1991,10 +2401,10 @@ export class OutpostScene extends Phaser.Scene {
 
   private localInput(): Pick<PilotInput, 'x' | 'y' | 'held'> {
     const key = this.keyboard;
-    const x = Number(key.D.isDown || key.RIGHT.isDown) - Number(key.A.isDown || key.LEFT.isDown);
-    const y = Number(key.S.isDown || key.DOWN.isDown) - Number(key.W.isDown || key.UP.isDown);
+    const x = this.touch.x || Number(key.D.isDown || key.RIGHT.isDown) - Number(key.A.isDown || key.LEFT.isDown);
+    const y = this.touch.y || Number(key.S.isDown || key.DOWN.isDown) - Number(key.W.isDown || key.UP.isDown);
     const { primary, sidearm } = this.lead.triggers;
-    const held = (key.E.isDown ? pilotKeys.interact : 0) | (key.Q.isDown ? pilotKeys.support : 0)
+    const held = this.touch.held | (key.E.isDown ? pilotKeys.interact : 0) | (key.Q.isDown ? pilotKeys.support : 0)
       | (primary.held ? pilotKeys.primary : 0) | (sidearm.held ? pilotKeys.sidearm : 0);
     return { x: x as PilotInput['x'], y: y as PilotInput['y'], held };
   }
@@ -2002,15 +2412,14 @@ export class OutpostScene extends Phaser.Scene {
   private readPressed() {
     const justDown = Phaser.Input.Keyboard.JustDown;
     const key = this.keyboard;
-    return (justDown(key.E) ? pilotKeys.interact : 0) | (justDown(key.R) ? pilotKeys.reload : 0)
+    return this.touch.consumeActions() | (justDown(key.E) ? pilotKeys.interact : 0) | (justDown(key.R) ? pilotKeys.reload : 0)
       | (justDown(key.Q) ? pilotKeys.support : 0) | (justDown(key.ALT) ? pilotKeys.knife : 0)
-      | (justDown(key.F) ? pilotKeys.light : 0) | (justDown(key.ONE) ? pilotKeys.turret : 0)
-      | (justDown(key.TWO) ? pilotKeys.drone : 0) | (justDown(key.THREE) ? pilotKeys.flare : 0);
+      | (justDown(key.F) ? pilotKeys.light : 0);
   }
 
   private toggleMap() {
     this.mapMode = this.mapMode === 'off' ? 'panel' : this.mapMode === 'panel' ? 'overlay' : 'off';
-    if (this.mapOpen) this.stopFiring();
+    if (this.mapOpen) { this.touch.clear(); this.stopFiring(); }
   }
 
   private applyCommands(pressed: number) {
@@ -2024,16 +2433,25 @@ export class OutpostScene extends Phaser.Scene {
     if (this.controlsLocked) return;
     if (pressed & pilotKeys.interact) this.interact();
     if (this.ownChallenge) return;
-    const choice = supportKinds.find(kind => pressed & pilotKeys[kind]);
-    if (choice) this.support.selected = choice;
     if (pressed & pilotKeys.support && !this.denyAction(mods.supportBlock)) {
       if (this.support.selected === 'turret' && !this.support.turret && this.support.chargeRatio('turret')) {
         const heading = this.pilot.aim;
-        this.pilot.turretDeploy = { heading, time: 0, point: turretSite(this.pilot.body, heading, this.blockerBoxes(), undefined, this.stage.walkable).point };
+        this.pilot.turretDeploy = { heading, time: 0, point: turretSite(this.pilot.body, heading, this.blockerBoxes(), undefined, this.walkable).point };
         this.pilot.body.setVelocity(0, 0);
       } else this.deploySupport();
     }
-    if (pressed & pilotKeys.knife && !this.denyAction(mods.attackBlock) && !this.pilot.slash) this.swingKnife();
+    if (pressed & pilotKeys.knife && !this.denyAction(mods.attackBlock) && !this.pilot.slash) {
+      const [active, other] = [this.pilot.selected, this.pilot.selected === 'primary' ? 'sidearm' : 'primary'] as const;
+      const slot = [active, other].find(slot => weapons[this.pilot.guns[slot].weapon].mode === 'melee');
+      if (!slot) this.swingKnife();
+      else {
+        const gun = this.pilot.guns[slot];
+        if (this.pilot.actionTime - gun.firedAt >= weapons[gun.weapon].interval) {
+          this.pilot.selected = slot;
+          this.shoot(gun);
+        }
+      }
+    }
     if (pressed & pilotKeys.reload) {
       if (this.pilot.knifeEquipped) this.requestSwap(this.pilot.swap?.to ?? this.pilot.selected);
       if (this.pilot.swap) this.pilot.swap.reload = true;
@@ -2045,13 +2463,23 @@ export class OutpostScene extends Phaser.Scene {
     const target = this.aimPoint();
     const heading = planned?.heading ?? Math.atan2(target.y - this.pilot.body.y, target.x - this.pilot.body.x);
     const kind = this.support.selected;
+    if (kind === 'armor') return;
+    if (kind === 'ammo' || kind === 'life') {
+      if (!this.support.stock) return;
+      const { point, valid } = turretSite(this.pilot.body, heading, this.blockerBoxes(), undefined, this.walkable);
+      if (!valid) { this.audio.play('casing', this.pilot.body, this.lead.body, .37); return; }
+      this.support.stock--;
+      this.supportFields.push(kind === 'ammo' ? { ...point, kind, uses: supportSpecs.ammo.uses } :
+        { ...point, kind, until: this.elapsed + supportSpecs.life.duration });
+      this.audio.play('swap', point, this.lead.body);
+      return;
+    }
     const prior = kind === 'flare' ? undefined : this.support[kind];
     const placed = this.support.use(this.pilot.body, target, heading, this.blockerBoxes(), this.elapsed, planned?.point);
     if (!placed) this.audio.play('casing', this.pilot.body, this.pilot.body, .37);
     else if (kind === 'flare') this.audio.play('flareThrow', this.pilot.body, this.pilot.body, deviceVolume);
     else {
       const unit = this.support[kind];
-      if (kind === 'drone') this.dronePilot = unit ? this.pilot : undefined;
       this.audio.devicePower(kind, !!unit, unit ?? prior ?? this.pilot.body, this.pilot.body);
     }
   }
@@ -2060,15 +2488,15 @@ export class OutpostScene extends Phaser.Scene {
     if (unit) this.audio.devicePower(unit.kind, false, unit, this.pilot.body);
   }
 
-  private swingKnife() {
+  private swingKnife(weapon?: Weapon) {
     const aim = this.aimPoint();
     this.pilot.aim = Math.atan2(aim.y - this.pilot.body.y, aim.x - this.pilot.body.x);
     this.pilot.swap = undefined;
-    this.pilot.knifeEquipped = true;
+    this.pilot.knifeEquipped = weapon === undefined;
     const direction = knifeSwingDirection(this.pilot.lastSlash, this.elapsed);
     this.pilot.lastSlash = { at: this.elapsed, direction };
-    this.pilot.slash = { heading: this.pilot.aim, startedAt: this.pilot.actionTime, struck: false, direction };
+    this.pilot.slash = { heading: this.pilot.aim, startedAt: this.pilot.actionTime, struck: false, direction, weapon };
     this.stopFiring();
-    this.audio.play('knifeSwing');
+    this.audio.play('knifeSwing', this.pilot.body, this.lead.body, 1, weapon === 'axe' ? .72 : weapon === 'saber' ? 1.37 : 1);
   }
 }

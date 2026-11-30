@@ -1,0 +1,37 @@
+* { box-sizing: border-box; }
+:root { color-scheme: dark; font: 15px/1.5 system-ui, sans-serif; color: #e5effb; background: #0e1726; }
+body { margin: 0; }
+main { width: min(1150px, 100% - 32px); margin: 32px auto 60px; }
+header { margin-bottom: 26px; }
+header a { color: #a9e5e9; }
+h1 { margin: 8px 0; font-size: clamp(24px, 5vw, 36px); }
+h2 { margin: 0 0 8px; font-size: 21px; }
+p { margin: 8px 0; color: #b6c7da; }
+.grid { display: grid; grid-template-columns: minmax(180px, 235px) 1fr; gap: 16px; }
+section, nav { min-width: 0; padding: 18px; border: 1px solid #2d4058; border-radius: 14px; background: #152336; }
+nav { display: grid; gap: 4px; }
+button, input { font: inherit; color: inherit; }
+button { padding: 8px 11px; border: 1px solid #405874; border-radius: 7px; background: #22364d; cursor: pointer; }
+button:hover { border-color: #acdbdf; }
+nav button { display: flex; align-items: center; gap: 8px; text-align: left; background: transparent; border-color: transparent; }
+nav button[aria-current='true'] { background: #274458; border-color: #6eacb7; }
+nav i { flex: 0 0 8px; height: 8px; border-radius: 50%; }
+small { color: #a9bed3; }
+nav small { margin-left: auto; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(121px, 1fr)); gap: 12px; margin: 15px 0; }
+.fields label { display: grid; gap: 4px; }
+input { min-width: 0; padding: 7px; border: 1px solid #405874; border-radius: 6px; background: #0e1a2b; }
+.tags { color: #96e5d8; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+.actions button:first-child { background: #286276; }
+.overview { margin-top: 16px; }
+.scroll { overflow: auto; }
+table { border-collapse: collapse; width: 100%; text-align: left; white-space: nowrap; font-size: 13px; }
+td, th { padding: 8px 10px; border-bottom: 1px solid #2d4058; }
+thead, tbody th { background: #152336; }
+tbody th { position: sticky; left: 0; }
+@media (max-width: 640px) {
+  .grid { grid-template-columns: 1fr; }
+  nav { display: flex; overflow: auto; }
+  nav button { white-space: nowrap; }
+}

@@ -1,23 +1,18 @@
 import type { Point } from './outpost.ts';
+import type { StatusKind } from './status.ts';
+import { applyWeaponTuning } from './weapon-table.ts';
+import type { Slot, Weapon } from './loadout.ts';
 
-export const slots = ['primary', 'sidearm'] as const;
-export type Slot = typeof slots[number];
+export { slots, weaponIds } from './loadout.ts';
+export type { Slot, Weapon } from './loadout.ts';
 export type WeaponSwap = { from: Slot | 'knife'; to: Slot; startedAt: number; reload?: boolean };
 
-export const weapons = {
-  pulse: { name: '펄스 카빈', cell: [0, 0], range: 540, accuracy: .98, damage: 3, impulse: 3.1, interval: .18, capacity: 16, magazines: 6, reload: .83, color: '#a6f5ff', mode: 'beam' },
-  eagle: { name: '데저트 이글', cell: [0, 1], range: 290, accuracy: .92, damage: 5, impulse: 6.2, interval: .34, capacity: 9, magazines: 6, reload: 1.06, color: '#ffe3a8', mode: 'ballistic', speed: 880, spread: [0] },
-  scout: { name: '정찰 권총', cell: [0, 2], range: 190, accuracy: .88, damage: 2, impulse: 1.7, interval: .27, capacity: 10, magazines: 7, reload: .7, color: '#ffbf85', mode: 'ballistic', speed: 710, spread: [0] },
-  ak: { name: 'AK 소총', cell: [1, 0], range: 270, accuracy: .79, damage: 2, impulse: 2.7, interval: .11, capacity: 30, magazines: 6, reload: 1.17, color: '#ffdc9b', mode: 'ballistic', speed: 910, spread: [0] },
-  shotgun: { name: '산탄총', cell: [1, 1], range: 141, accuracy: .67, damage: 2, impulse: 2.25, interval: .56, capacity: 7, magazines: 6, reload: 1.28, color: '#ffc696', mode: 'ballistic', speed: 745, spread: [-.235, -.125, 0, .125, .235] },
-  medical: { name: '의료총', cell: [1, 0], range: 145, accuracy: .97, damage: 0, impulse: 0, interval: .5, capacity: 10, magazines: 3, reload: 1.10, color: '#a7ffed', mode: 'medical' },
-} as const;
+export const weapons = applyWeaponTuning();
 
-export type Weapon = keyof typeof weapons;
 export function dispersedHeading(heading: number, accuracy: number, random = Math.random) {
   return heading + (random() + random() - 1) * (1 - accuracy) * .46;
 }
-export type Impact = { damage: number; impulse: number; color: string };
+export type Impact = { damage: number; impulse: number; color: string; status?: StatusKind; chance?: number };
 export type BulletSpec = { speed: number; range: number; impact: Impact; expiresClean?: boolean };
 export type Bullet = Point & BulletSpec & { heading: number; traveled: number; lift: number };
 export type SpentMetal = Point & {
@@ -36,12 +31,12 @@ export type Gun = Magazine & {
 };
 
 export function outOfAmmo(gun: Gun) {
-  return gun.ammo === 0 && gun.spare === 0 && gun.reloadAt === undefined;
+  return weapons[gun.weapon].mode !== 'melee' && gun.ammo === 0 && gun.spare === 0 && gun.reloadAt === undefined;
 }
 
 export function refillMagazine(magazine: Magazine, stats: MagazineSpec) {
   magazine.ammo = stats.capacity;
-  magazine.spare = stats.magazines - 1;
+  magazine.spare = Math.max(0, stats.magazines - 1);
   magazine.reloadAt = undefined;
 }
 
@@ -60,7 +55,7 @@ export function finishReload(magazine: Magazine, stats: MagazineSpec) {
 
 export function makeGun(weapon: Weapon): Gun {
   const { capacity, magazines } = weapons[weapon];
-  return { weapon, ammo: capacity, spare: magazines - 1, firedAt: -Infinity, reloadStage: 0 };
+  return { weapon, ammo: capacity, spare: Math.max(0, magazines - 1), firedAt: -Infinity, reloadStage: 0 };
 }
 
 export const reloadStages = [.17, .54, .81] as const;

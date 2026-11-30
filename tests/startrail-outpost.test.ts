@@ -9,7 +9,7 @@ import { createGridPuzzle } from '../apps/web/src/games/startrail/puzzle.ts';
 import { flareFalloff, flarePoseAt, SupportGear, supportSpecs, targetAlertSeconds, turretSite } from '../apps/web/src/games/startrail/support.ts';
 import { joinShadowFootprints, shadowBasis, shadowFootprint, shadowProjections } from '../apps/web/src/games/startrail/shadow.ts';
 import { fixtureGroundRatio } from '../apps/web/src/games/startrail/shadow-art.ts';
-import { activeStatuses, applyStatus, rollCombatStatus, shortenStatuses, statusModifiers, tickStatuses } from '../apps/web/src/games/startrail/status.ts';
+import { activeStatuses, applyStatus, rollCombatStatus, rollStatus, shortenStatuses, statusModifiers, tickStatuses } from '../apps/web/src/games/startrail/status.ts';
 import type { Statuses } from '../apps/web/src/games/startrail/status.ts';
 import { gunArt, heldPose, projectBarrelPoint, supportPose, turretArt, turretBaseCenter } from '../apps/web/src/games/startrail/weapon-pose.ts';
 import { flashlightLevel } from '../apps/web/src/games/startrail/visibility.ts';
@@ -18,11 +18,34 @@ import { arrivalRadius, companionCombatWeight, concealed, EncounterDirector, enc
   openPath, partyEncounter, partyOutsideArrival, scaledPatrols } from '../apps/web/src/games/startrail/encounters.ts';
 import { LayerFade, SceneFade } from '../apps/web/src/games/startrail/scene-fade.ts';
 import { pilots, simulateExpedition, simulationStages } from '../scripts/startrail-balance.ts';
-import { blendTileBoundaries, terrainBakeScale, terrainTextureScale } from '../apps/web/src/games/startrail/terrain-material.ts';
+import { obstaclePieces } from '../apps/web/src/games/startrail/terrain.ts';
 import { combineBlockers } from '../apps/web/src/games/startrail/raycast-grid.ts';
 import { visibilityRayBins } from '../apps/web/src/games/startrail/occlusion.ts';
 import { powerTransfer } from '../apps/web/src/games/startrail/power-transfer.ts';
 import { routeSignal } from '../apps/web/src/games/startrail/route-signal.ts';
+
+import { cruiserBerths, cruiserSections, cruiserWalkable, cruiserWalls, sectionNearby } from '../apps/web/src/games/startrail/cruiser.ts';
+
+test('all cruiser rooms are joined by floor that clears the full player collision radius', () => {
+  const start = cruiserBerths[0];
+  const queue = [start];
+  const visited = new Set([start.x + ',' + start.y]);
+  for (const point of queue) {
+    for (const [dx, dy] of [[4, 0], [-4, 0], [0, 4], [0, -4]]) {
+      const next = { x: point.x + dx, y: point.y + dy };
+      const key = next.x + ',' + next.y;
+      if (visited.has(key)) continue;
+      visited.add(key);
+      if (cruiserWalkable(next) && cruiserWalls.every(wall => blockerClearance(next, wall) >= balance.player.radius)) queue.push(next);
+    }
+  }
+  for (const room of [...cruiserBerths, ...cruiserSections]) {
+    assert(queue.some(point => distance(room, point) < 6), 'room at ' + room.x + ',' + room.y);
+  }
+  const armory = cruiserSections[0];
+  assert.equal(sectionNearby(armory)?.id, 'armory');
+  assert.equal(sectionNearby({ x: armory.x, y: 554 }), undefined);
+});
 
 const cell = (point: Point) => [Math.floor(point.x / tileSize), Math.floor(point.y / tileSize)] as const;
 const label = (x: number, y: number) => `${x}:${y}`;
@@ -46,12 +69,20 @@ test('indexed collision and light rays preserve the selected front and back surf
   }
 });
 
-test('large maps bake tiles and normal maps on an integral shared grid that stays within 4K', () => {
-  assert.equal(terrainBakeScale(outpostStage.world), terrainTextureScale);
-  for (const { world } of [outpostStage, observatoryStage, auroraStage, debrisStage]) {
-    const scale = terrainBakeScale(world);
-    assert.ok(Number.isInteger(tileSize * scale));
-    assert.ok(Math.max(world.width, world.height) * scale <= 4096);
+test('stage worlds retain their native dimensions and every fixture is placed clear of the shared walls', () => {
+  const stages = [outpostStage, observatoryStage, auroraStage, debrisStage];
+  const size = [[2112, 1680], [2448, 1824], [2688, 1872], [3312, 2016]];
+  for (const [index, stage] of stages.entries()) {
+    assert.deepEqual([stage.world.width, stage.world.height], size[index]);
+    assert(stage.scenery.fixtures.length > 12, stage.id);
+    for (const { point, range, intensity } of stage.scenery.fixtures) {
+      assert(stage.walkable(point), stage.id);
+      assert(stage.obstacles.every(bounds => blockerClearance(point, bounds) >= 12), stage.id);
+      assert(blockerClearance(point, stage.gate) >= 14, stage.id);
+      assert(range > 0 && intensity > 0);
+    }
+    const visualWalls = stage.terrainSurfaces.flatMap(obstaclePieces);
+    assert.deepEqual(visualWalls, stage.obstacles.slice(0, visualWalls.length), stage.id);
   }
 });
 
@@ -131,23 +162,38 @@ function explore(from: Point, blocked: (x: number, y: number) => boolean, terrai
   return seen;
 }
 
-test('the observatory is about thirty percent larger and both routes reach the shelter', () => {
-  const stage = observatoryStage;
-  const area = (map: { width: number; height: number }) => map.width * map.height;
-  const open = (terrain: readonly (readonly boolean[])[]) => terrain.flat().filter(Boolean).length;
-  assert.ok(Math.abs(area(stage.world) / area(outpostStage.world) - 1.3) < .01);
-  assert.ok(Math.abs(open(stage.floor) / open(outpostStage.floor) - 1.3) < .05);
-  const gateClosed = (x: number, y: number) => x === Math.floor(stage.gate.x / tileSize) && y >= 9 && y <= 10;
-  const west = explore(stage.landing, (x, y) => gateClosed(x, y) || x === 14 && y >= 24, stage.floor);
-  const south = explore(stage.landing, (x, y) => gateClosed(x, y) || y === 17 && x >= 9 && x <= 12, stage.floor);
-  for (const route of [west, south]) {
-    assert.ok(route.has(at(stage.shelter)) && route.has(at(stage.relayAccess)));
-    assert.ok(!route.has(at(stage.lift)));
+function walkMap(stage: typeof outpostStage | typeof observatoryStage | typeof auroraStage | typeof debrisStage, closed: boolean) {
+  const step = 12, columns = stage.world.width / step;
+  const blockers = [...stage.obstacles, ...(closed ? [stage.gate] : [])];
+  const indexed = combineBlockers(blockers, []);
+  const index = (p: Point) => Math.floor(p.y / step) * columns + Math.floor(p.x / step);
+  const point = (id: number) => ({ x: (id % columns + .5) * step, y: (Math.floor(id / columns) + .5) * step });
+  const seen = new Set([index(stage.landing)]), queue = [index(stage.landing)];
+  for (let i = 0; i < queue.length; i++) {
+    const from = point(queue[i]);
+    for (const next of [queue[i] - 1, queue[i] + 1, queue[i] - columns, queue[i] + columns]) {
+      const to = point(next);
+      if (seen.has(next) || distance(from, to) !== step || !stage.walkable(to) ||
+          blockers.some(box => blockerClearance(to, box) < 10) || !openPath(from, to, indexed, 9)) continue;
+      seen.add(next);
+      queue.push(next);
+    }
   }
-  assert.ok(explore(stage.shelter, () => false, stage.floor).has(at(stage.lift)));
-  assert.equal(new Set(stage.floor.flatMap((row, y) => row.flatMap((walkable, x) => [walkable ? stage.material(x, y).cell : stage.outsideMaterial(x, y).cell]))).size, 8);
-  for (const anchor of [stage.landing, stage.shelter, stage.relayAccess, stage.lift, ...stage.caches, ...stage.patrols]) {
-    assert.ok(stage.walkable(anchor), JSON.stringify(anchor));
+  return (p: Point, radius = 24) => queue.some(cell => distance(point(cell), p) <= radius);
+}
+
+test('all painted maps are around fifty percent larger and gates lock only their exit', () => {
+  const stages = [outpostStage, observatoryStage, auroraStage, debrisStage];
+  const originalGridArea = [36 * 28, 42 * 31, 46 * 32, 60 * 32];
+  for (const [i, map] of stages.entries()) {
+    assert.ok(Math.abs(map.world.width * map.world.height / tileSize ** 2 / originalGridArea[i] - 1.5) <= .031, map.id);
+    const closed = walkMap(map, true);
+    const open = walkMap(map, false);
+    assert.ok(closed(map.relayAccess), map.id);
+    assert.ok(!closed(map.lift, 22) && open(map.lift, 22), map.id);
+    for (const point of [...map.caches, ...map.weaponPickups, ...map.patrols, ...map.crates, ...map.crystals]) assert.ok(map.walkable(point) && closed(point, 42), map.id);
+    if ('shelter' in map) assert.ok(closed(map.shelter));
+    if ('stations' in map) for (const station of map.stations) assert.ok(closed(station, 36), station.name);
   }
 });
 
@@ -173,7 +219,7 @@ test('each landing area can supply reachable reinforcements concealed from the p
   }
 });
 
-test('party pressure keeps the two-explorer baseline and reduces solo waves and patrols', () => {
+test('party pressure scales up to four while keeping the two-explorer baseline', () => {
   for (const stage of [outpostStage, observatoryStage, auroraStage, debrisStage]) {
     const solo = partyEncounter(stage.id, 1), pair = partyEncounter(stage.id, 2);
     const base = encounters[stage.id];
@@ -182,6 +228,13 @@ test('party pressure keeps the two-explorer baseline and reduces solo waves and 
     assert.ok(solo.interval > pair.interval && solo.alertInterval > pair.alertInterval);
     assert.equal(scaledPatrols(stage.patrols, solo.enemies).length, Math.round(stage.patrols.length * solo.enemies));
     assert.equal(scaledPatrols(stage.patrols, pair.enemies), stage.patrols);
+    for (const [players, enemies, cadence] of [[3, 1.25, .86], [4, 1.5, .75]]) {
+      const crew = partyEncounter(stage.id, players);
+      assert.equal(crew.cap, Math.round(base.cap * enemies));
+      assert.equal(crew.packSize, Math.round(base.packSize * enemies));
+      assert.equal(crew.interval, base.interval * cadence);
+      assert.equal(crew.alertInterval, base.alertInterval * cadence);
+    }
     const accompanied = partyEncounter(stage.id, 1 + companionCombatWeight);
     assert.ok(accompanied.enemies > solo.enemies && accompanied.enemies < pair.enemies);
   }
@@ -263,81 +316,14 @@ test('the balance simulation clears the escort and shows sustained combat across
   }
 });
 
-test('both aurora routes reach the transmitter while the launch gate protects the shuttle', () => {
-  const stage = auroraStage;
-  assert.equal(nextStage['1-2'], stage);
+test('expedition side objectives are required except the optional scanner', () => {
+  assert.equal(nextStage['1-2'], auroraStage);
   assert.equal(nextStage['1-3'], debrisStage);
-  const gateClosed = (x: number, y: number) => x === Math.floor(stage.gate.x / tileSize) && y >= 15 && y <= 17;
-  const northRoute = explore(stage.landing, (x, y) => gateClosed(x, y) || x === 16 && y >= 23, stage.floor);
-  const southRoute = explore(stage.landing, (x, y) => gateClosed(x, y) || y === 18 && x >= 9 && x <= 13, stage.floor);
-  assert.ok(northRoute.has(at(stage.stations[0])) && northRoute.has(at(stage.relayAccess)));
-  assert.ok(southRoute.has(at(stage.stations[1])) && southRoute.has(at(stage.relayAccess)));
-  assert.ok(!northRoute.has(at(stage.lift)) && !southRoute.has(at(stage.lift)));
-  assert.ok(explore(stage.relayAccess, () => false, stage.floor).has(at(stage.lift)));
-  for (const point of [...stage.stations, stage.relayAccess, stage.lift, ...stage.patrols, ...stage.caches, ...stage.weaponPickups]) {
-    assert.ok(stage.walkable(point), JSON.stringify(point));
-  }
-});
-
-test('the debris ring extends the main route and gives each objective two approaches', () => {
-  const stage = debrisStage;
   assert.equal(nextStage['1-4'], undefined);
-  assert.ok(Math.abs(stage.world.width / auroraStage.world.width - 1.3) < .01);
-  assert.ok(Math.abs((stage.lift.x - stage.landing.x) / (auroraStage.lift.x - auroraStage.landing.x) - 1.3) < .01);
-  const gateClosed = (x: number, y: number) => x === Math.floor(stage.gate.x / tileSize) && y >= 16 && y <= 18;
-  const blockEntry = [(x: number, y: number) => y === 13 && x >= 14 && x <= 17,
-    (x: number, y: number) => y === 21 && x >= 21 && x <= 26, (x: number, y: number) => y === 12 && x >= 34 && x <= 37];
-  for (const [i, point] of stage.stations.entries()) {
-    const reached = explore(stage.landing, (x, y) => gateClosed(x, y) || blockEntry[i](x, y), stage.floor);
-    assert.ok(reached.has(at(point)) && reached.has(at(stage.relayAccess)) && !reached.has(at(stage.lift)), point.name);
-    assert.ok(stage.walkable(point));
-  }
-  assert.ok(explore(stage.relayAccess, () => false, stage.floor).has(at(stage.lift)));
-  const [greenhouse, salvage, scan] = stage.stations;
-  assert.equal(requiredStationsRemaining(stage.stations, new Set([scan])), 2);
-  assert.equal(requiredStationsRemaining(stage.stations, new Set([greenhouse, scan])), 1);
-  assert.equal(requiredStationsRemaining(stage.stations, new Set([greenhouse, salvage])), 0);
-  assert.ok(stage.scenery.every(item => stage.walkable(item) && stage.obstacles.includes(item.bounds)));
-  for (const { polygon } of stage.obstacles) {
-    if (!polygon) continue;
-    const points = polygon.vertices;
-    const turns = points.map((a, i) => {
-      const b = points[(i + 1) % points.length], c = points[(i + 2) % points.length];
-      return (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-    });
-    assert.ok(Number.isFinite(polygon.center.x) && turns.every(turn => turn < 1e-6), 'wall should be a convex Matter body');
-  }
-});
-
-test('the debris ring halves the chance that two floor cells show the same base tile', () => {
-  const duplicationRate = (stage: typeof auroraStage | typeof debrisStage) => {
-    const counts = new Map<number, number>();
-    let total = 0;
-    for (const [y, row] of stage.floor.entries()) for (const [x, open] of row.entries()) {
-      if (!open) continue;
-      const { cell } = stage.material(x, y);
-      counts.set(cell, (counts.get(cell) ?? 0) + 1);
-      total++;
-    }
-    return [...counts.values()].reduce((sum, count) => sum + count * (count - 1), 0) / (total * (total - 1));
-  };
-  assert.ok(duplicationRate(debrisStage) <= duplicationRate(auroraStage) * .5);
-});
-
-test('tile seams blend both directions without changing the tile centers or erasing their alpha', () => {
-  const size = tileSize * terrainTextureScale, width = size * 2, height = size * 2;
-  const data = new Uint8ClampedArray(width * height * 4);
-  const index = (x: number, y: number) => (y * width + x) * 4;
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const i = index(x, y);
-    data[i] = x < size ? 35 : 215;
-    data[i + 1] = y < size ? 50 : 180;
-    data[i + 3] = 255;
-  }
-  blendTileBoundaries({ data, width, height } as ImageData, [[true, true], [true, true]], true);
-  assert.ok(Math.abs(data[index(size - 1, 20)] - data[index(size, 20)]) <= 2);
-  assert.ok(Math.abs(data[index(20, size - 1) + 1] - data[index(20, size) + 1]) <= 2);
-  assert.deepEqual(Array.from(data.slice(index(20, 20), index(20, 20) + 4)), [35, 50, 0, 255]);
+  assert.equal(requiredStationsRemaining(auroraStage.stations, new Set()), 2);
+  assert.equal(requiredStationsRemaining(debrisStage.stations, new Set([debrisStage.stations[2]])), 2);
+  assert.equal(requiredStationsRemaining(debrisStage.stations, new Set(debrisStage.stations.slice(0, 2))), 0);
+  assert.equal(balance.relay.duration, 26);
 });
 
 test('aurora signal waits for playback and repeats the full pattern after a wrong input', () => {
@@ -419,8 +405,8 @@ test('partial reload replaces the whole magazine and resupply restores loaded an
     refillMagazine(gun, stats);
     assert.equal(gun.spare + 1, stats.magazines);
   }
-  assert.equal(weapons.eagle.magazines, 6);
-  assert.equal(weapons.pulse.magazines, 6);
+  assert.equal(weapons.eagle.magazines, 5);
+  assert.equal(weapons.pulse.magazines, 4);
 });
 
 test('support equipment limits deployments and blocks shots through walls', () => {
@@ -818,11 +804,11 @@ test('sprite ground ratios set side width and anchor lift independently of the m
 
 test('combat status procs roll independently and only successful hits refresh a status', () => {
   const statuses: Statuses = {};
-  rollCombatStatus(statuses, 'pulse', 0, false, () => .33);
+  rollStatus(statuses, 'ignition', .30, 0, 1, () => .30);
   assert.deepEqual(statuses, {});
-  rollCombatStatus(statuses, 'pulse', .3, false, () => .32);
+  rollStatus(statuses, 'ignition', .30, .3, 1, () => .29);
   assert.equal(statuses.ignition?.until, 5.3);
-  rollCombatStatus(statuses, 'pulse', 1, false, () => .9);
+  rollStatus(statuses, 'ignition', .30, 1, 1, () => .9);
   assert.equal(statuses.ignition?.until, 5.3);
   rollCombatStatus(statuses, 'spore', 2, false, () => .5);
   assert.equal(statuses.freeze, undefined);
@@ -879,4 +865,17 @@ test('the lift requires the gate and its junction has a northern and an eastern 
     assert.ok(floor[y]?.[x], `${spawn.kind} spawns off the floor at ${x},${y}`);
     assert.ok(distance(spawn, landing) > 170, 'enemies should not start within firing range of the landing pad');
   }
+});
+
+test('weapon modes retain their distinctive timers, collision ranges and magazine behavior', () => {
+  assert.equal(weapons.pulse.element, 'electric');
+  assert.ok(weapons.pulse.pierce! > 1 && weapons.sniper.pierce! > 1);
+  assert.equal(weapons.shotgun.status, 'stun');
+  assert.ok(weapons.shotgun.impulse > weapons.ak.impulse);
+  assert.deepEqual([weapons.orb.lifetime, weapons.orb.pulseEvery], [7, 1]);
+  assert.deepEqual([weapons.bounce.lifetime, weapons.bounce.interval], [5, 1]);
+  assert.deepEqual([weapons.frostTrap.lifetime, weapons.frostTrap.maxActive], [15, 10]);
+  assert.equal(weapons.saber.range / weapons.axe.range, 1.5);
+  assert.equal(outOfAmmo(makeGun('saber')), false);
+  assert.equal(startReload(makeGun('axe'), weapons.axe, 0), false);
 });

@@ -42,6 +42,21 @@ export function drawGamePointer(ctx: CanvasRenderingContext2D, point: Point, wea
       ctx.arc(0, 0, r, angle - .79, angle + .79);
     }
     ctx.moveTo(-r - 3, 0); ctx.lineTo(-r + 3, 0); ctx.moveTo(r - 3, 0); ctx.lineTo(r + 3, 0);
+  } else if (weapon === 'sniper') {
+    ctx.arc(0, 0, r + 1, 0, Math.PI * 2);
+    for (let i = 0; i < 4; i++) {
+      const dx = Math.cos(i * quarter), dy = Math.sin(i * quarter);
+      ctx.moveTo(dx * 2.5, dy * 2.5);
+      ctx.lineTo(dx * (r + 3), dy * (r + 3));
+    }
+  } else if (weapon === 'flame' || weapon === 'orb' || weapon === 'bounce' || weapon === 'grenade') {
+    ctx.arc(0, 0, r, .22, Math.PI - .22);
+    ctx.moveTo(Math.cos(Math.PI + .22) * r, Math.sin(Math.PI + .22) * r);
+    ctx.arc(0, 0, r, Math.PI + .22, Math.PI * 2 - .22);
+    if (weapon === 'grenade') { ctx.moveTo(-3, r + 3); ctx.lineTo(3, r + 3); }
+  } else if (weapon === 'axe' || weapon === 'saber') {
+    ctx.moveTo(-r, -1); ctx.quadraticCurveTo(0, -r - 4, r, -1);
+    ctx.moveTo(-r + 2, 3); ctx.quadraticCurveTo(0, r + 4, r - 2, 3);
   } else {
     ctx.roundRect(-r, -r, r * 2, r * 2, 3);
     ctx.moveTo(-2.2, 0); ctx.lineTo(2.2, 0); ctx.moveTo(0, -2.2); ctx.lineTo(0, 2.2);

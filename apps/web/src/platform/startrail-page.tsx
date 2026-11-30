@@ -57,7 +57,7 @@ export function StartrailPage({ room, settings, ownProfile, navigate, dark, anti
   const resultVisible = Boolean(report && !pending && closedResult !== id);
   const channel = room?.startrailChannel;
   const coop: CoopSceneLink | undefined = room && channel && {
-    ...channel, host: room.role === 'host', stage: () => room.startrail.stage,
+    ...channel, role: room.role, players: room.startrail.players, host: room.role === 'host', stage: () => room.startrail.stage, mode: () => room.startrail.mode ?? 'cruiser', loadouts: () => room.startrail.loadouts,
     finished: () => Boolean(finishedAt), linked: () => connected,
   };
   const roster = room && <section className="sichuan-score" aria-label={t('sichuanPlayerStats')}>
@@ -84,7 +84,7 @@ export function StartrailPage({ room, settings, ownProfile, navigate, dark, anti
     <BackLink fallback={room ? '/room' : gamePath('startrail', 'setup')} fallbackLabel={room ? 'goToRoom' : 'settings'} navigate={navigate} />
     <div className="play-heading"><h1 tabIndex={-1}>{t('startrail')}</h1></div>
     <div className="play-layout">
-      <MatchStage id="startrail" matchId={id} antialias={antialias} onAntialias={onAntialias} resolution={resolution} onResolution={onResolution}
+      <MatchStage id="startrail" landscapeFullscreen matchId={id} antialias={antialias} onAntialias={onAntialias} resolution={resolution} onResolution={onResolution}
         onReady={start.ready} beginsAt={start.beginsAt} ending={ending} yourTurn={false}
         stageContext={{ mode: t(room ? 'coop' : 'practice'), map: `${stage} · ${t('startrailStage_' + stage.slice(-1))}` }}
         info={<><strong>{status}</strong><PlayTime startedAt={playStart} />{roster}</>} infoStatus={status}
