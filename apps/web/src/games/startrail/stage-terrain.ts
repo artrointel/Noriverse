@@ -1,6 +1,5 @@
 import type { ExpeditionMap } from './expedition-maps.ts';
 import type { Point } from './outpost.ts';
-import type { Fixture } from './stage-environment.ts';
 import { surface } from './visibility.ts';
 import { insideTerrain } from './terrain.ts';
 import { createTerrainRelief } from './terrain-material.ts';
@@ -195,20 +194,6 @@ function drawSolidFootprints(layer: PaintLayer, stage: ExpeditionMap, art: Stage
     }
     ctx.restore();
   }
-}
-
-export function drawLampGlow(ctx: CanvasRenderingContext2D, fixture: Fixture, power: number) {
-  if (power <= 0) return;
-  const { x, y } = fixture.point;
-  ctx.save();
-  ctx.globalCompositeOperation = 'screen';
-  const glow = ctx.createRadialGradient(x, y, 0, x, y, 8);
-  glow.addColorStop(0, 'rgba(' + fixture.color + ',' + Math.min(.95, power * 2.65) + ')');
-  glow.addColorStop(.28, 'rgba(' + fixture.color + ',' + power + ')');
-  glow.addColorStop(1, 'rgba(' + fixture.color + ',0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(x - 8, y - 8, 16, 16);
-  ctx.restore();
 }
 
 export function buildStageTerrain(stage: ExpeditionMap, materials: HTMLImageElement, art: StageArt) {

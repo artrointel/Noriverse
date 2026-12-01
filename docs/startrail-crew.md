@@ -146,7 +146,31 @@ Alien Swarm의 참고 범위는 탑다운 시점에서 여러 사람이 역할�
 
 ### 환경과 캐릭터 아틀라스
 
-내장 ImageGen으로 원본을 만들고, 각 프레임을 아틀라스에 정렬했다. 런타임의 픽셀 렌더러가 최종 출력 크기를 결정한다.
+내장 ImageGen으로 캐릭터와 환경 원본을 만들었다. 런타임의 픽셀 렌더러가 최종 출력 크기를 결정한다.
+
+### 개발용 스프라이트와 전투 효과 생성
+
+- 솔오리·꼬미, 구조 대상 주민과 몬스터 9종은 sprite-gen으로 원본 셀을 풀고 합성한다. sprite-gen의 Breathe로 바닥 접점을 유지하는 대기 루프 28개를 만든다. 두 장의 손실 없는 WebP와 프레임 좌표·크기를 기록한 매니페스트를 순양함과 스테이지에서 함께 읽는다. 무기 그립은 조준 방향에 맞춰 원본 연결점을 사용한다. [sprite-gen](https://github.com/aldegad/sprite-gen)
+- PixelFX의 효과와 Painter를 써서 총구 섬광, 탄도·광선·탄피, 근접 궤적, 피격·폭발, 상태이상, 지원 장비와 위험 표시를 투명 아틀라스로 굽는다. 판정 좌표, 공격 범위와 시간에 맞춰 프레임을 배치한다. 협동에서는 타격과 탄피의 화면 표시값을 기존 경기 프레임에 담는다. 벽에 막히는 손전등, 간접광, 투영 그림자와 탐험 안개는 기존 엔진이 월드 지형과 함께 합성한다. [PixelFX](https://github.com/patch-gg/pixelfx)
+
+원본을 고치면 아래 도구로 개발용 산출물을 다시 생성한다. 게임 실행과 일반 빌드에는 확인된 산출물을 사용한다.
+
+```powershell
+$startrailTools = [System.IO.Path]::GetTempPath()
+$startrailVenv = Join-Path $startrailTools 'noriverse-sprite-venv'
+$startrailPython = Join-Path $startrailVenv 'Scripts/python.exe'
+$startrailPixelFx = Join-Path $startrailTools 'noriverse-pixelfx'
+python -m venv $startrailVenv
+& $startrailPython -m pip install "sprite-gen @ git+https://github.com/aldegad/sprite-gen.git@7cef2bf356665e320855a95bbef12836202623c1"
+& $startrailPython -X utf8 scripts/build-startrail-sprites.py
+git clone https://github.com/patch-gg/pixelfx.git $startrailPixelFx
+git -C $startrailPixelFx checkout 5294518ce7c72e48b6100a744596e0acf57f2826
+node scripts/build-startrail-effects.mjs $startrailPixelFx
+```
+
+sprite-gen의 Apache-2.0과 PixelFX의 MIT는 각 도구의 라이선스다. PixelFX에는 Hugo Duprez의 Sprite Fusion VFX에서 유래한 효과가 포함된다. [sprite-gen 라이선스](https://github.com/aldegad/sprite-gen/blob/7cef2bf356665e320855a95bbef12836202623c1/LICENSE) · [PixelFX 라이선스와 출처](https://github.com/patch-gg/pixelfx/blob/5294518ce7c72e48b6100a744596e0acf57f2826/NOTICE.md)
+
+### 원본 아트
 
 - **캐릭터 프롬프트.** 투명 배경의 4열 3행 시트. 솔오리의 별 갈기와 스카프를 유지한 우측 방향 상단 사선 시점으로 대기·보행·펄스 발사 자세를 만든다. 민트색 얼음 진드기는 대기·보행·피격, 보라색 빙하 멧돼지는 대기·보행·돌진 준비·돌진을 그린다. 같은 카툰 표현과 크기를 유지하고 프레임 여백을 둔다. 그림자와 외곽선은 생략한다. [캐릭터 아틀라스](../apps/web/src/assets/startrail/crew.png)
 - **솔오리 동작 프롬프트.** 투명 배경의 6열 2행 시트. 첫 행은 양발이 번갈아 바닥을 딛고 지나가는 우측 방향 보행 6프레임으로 그린다. 둘째 행은 몸을 낮추고 말아 구른 뒤 발을 디뎌 일어서는 6프레임을 그린다. 별 갈기·스카프·가방과 발밑 기준점을 유지하고, 배경과 가장자리 잔광을 제거했다. [보행·구르기 아틀라스](../apps/web/src/assets/startrail/solori-locomotion.png)
@@ -228,7 +252,7 @@ Alien Swarm의 참고 범위는 탑다운 시점에서 여러 사람이 역할�
 
 무기고·특수장비실에서는 목록에서 장비를 눌러 설명과 상세 수치를 확인하고 배정할 슬롯을 선택한다. 각 장비실의 배경과 강조색은 해당 장소를 따르며, 그라디언트 패널과 클릭·터치 피드백을 공유한다. [무기고 배경](../apps/web/src/assets/startrail/cruiser-armory.jpg) · [특수장비실 배경](../apps/web/src/assets/startrail/cruiser-stores.jpg)
 
-모든 이미지는 내장 ImageGen으로 생성했다.
+원본 일러스트는 내장 ImageGen으로 생성했다.
 
 ## 첫 검증 범위와 플랫폼 연결
 

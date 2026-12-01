@@ -36,7 +36,7 @@ export type WeaponMount = { seat: number; slot: Slot };
 type Mounted<T> = T & { mount?: WeaponMount };
 export type ExpeditionWorld = Pick<Frame, 'props' | 'actors' | 'resident' | 'warnings' | 'phase' | 'charge' | 'gateTravel'
   | 'time' | 'missionTime' | 'missionKills' | 'groundArms' | 'bullets' | 'bolts' | 'rings'
-  | 'supportFields' | 'fieldShots' | 'devices' | 'flares'> & {
+  | 'supportFields' | 'fieldShots' | 'devices' | 'flares'> & Partial<Pick<Frame, 'impacts' | 'spentMetal'>> & {
   mapStations: number[]; caches: number[]; crew: CrewFrame[]; noticeCopy?: SceneMessage;
   traces: Mounted<Frame['traces'][number]>[];
   muzzleLights: Mounted<Frame['muzzleLights'][number]>[];
@@ -75,6 +75,14 @@ export function readExpeditionFrame(value: unknown, size?: number): ExpeditionFr
     for (const key of ['actors', 'props', 'warnings', 'groundArms', 'traces', 'bullets', 'bolts', 'rings', 'muzzleLights', 'mapStations', 'caches', 'supportFields', 'fieldShots', 'devices', 'flares'] as const) {
       if (!Array.isArray(world[key]) || world[key].length > 160) return;
     }
+    const { impacts, spentMetal } = world;
+    if (impacts !== undefined && (!Array.isArray(impacts) || impacts.length > 12 || impacts.some(effect =>
+      !effect || ![effect.x, effect.y, effect.life, effect.duration, effect.scale].every(Number.isFinite)
+      || effect.life <= 0 || effect.life > effect.duration || effect.duration > .5 || effect.scale <= 0 || effect.scale > 1.3
+      || (effect.clip !== 'energy' && effect.clip !== 'impact' && effect.clip !== 'ricochet')))) return;
+    if (spentMetal !== undefined && (!Array.isArray(spentMetal) || spentMetal.length > 12 || spentMetal.some(piece =>
+      !piece || ![piece.x, piece.y, piece.z, piece.age, piece.angle].every(Number.isFinite)
+      || piece.age < 0 || piece.age >= 2.4 || (piece.kind !== 'case' && piece.kind !== 'slug')))) return;
     const mountedGun = (mount?: WeaponMount) => mount && Number.isSafeInteger(mount.seat) && slots.includes(mount.slot) ?
       world.crew[mount.seat]?.guns[mount.slot] : undefined;
     // JSON transport breaks object identity. Resolve the emitting gun before drawing a flash or beam.

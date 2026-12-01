@@ -84,11 +84,14 @@ test('weapon effects in a replicated cruiser or field follow the actual equipped
   });
   const mount = { seat: 1, slot: 'primary' };
   const point = { x: 25, y: 76 };
+  const impact = { ...point, life: .1, duration: .3, scale: 1, clip: 'impact' };
+  const casing = { ...point, z: 8, age: .12, angle: .4, kind: 'case' };
   const world = {
     time: 1, crew: [pilot(), pilot()], actors: [], props: [], warnings: [], groundArms: [], bullets: [],
     bolts: [], rings: [], mapStations: [], caches: [], supportFields: [], fieldShots: [], devices: [], flares: [],
     traces: [{ from: point, to: point, life: .1, hit: false, color: '#ffffff', lift: 10, gun: makeGun('pulse'), blocked: false, mount }],
     muzzleLights: [{ point, origin: point, emitter: point, heading: 0, life: .1, duration: .1, strength: .5, color: '255,255,255', mount }],
+    impacts: [impact], spentMetal: [casing],
   };
   for (const cruiser of [undefined, true]) {
     const frame = readExpeditionFrame(JSON.parse(JSON.stringify({ stage: '1-1', opacity: 0, cruiser, world })), 2)!;
@@ -96,5 +99,10 @@ test('weapon effects in a replicated cruiser or field follow the actual equipped
     assert.equal(remote.traces[0].gun, remote.crew[1].guns.primary);
     assert.equal(remote.muzzleLights[0].gun, remote.crew[1].guns.primary);
     assert.notEqual(remote.traces[0].gun, remote.crew[0].guns.primary);
+    assert.deepEqual(remote.impacts, [impact]);
+    assert.deepEqual(remote.spentMetal, [casing]);
   }
+  assert.equal(readExpeditionFrame({ stage: '1-1', opacity: 0, world: { ...world, impacts: [{ ...impact, clip: 'unknown' }] } }), undefined);
+  assert.equal(readExpeditionFrame({ stage: '1-1', opacity: 0, world: { ...world, spentMetal: Array(13).fill(casing) } }), undefined);
+  assert.ok(readExpeditionFrame({ stage: '1-1', opacity: 0, world: { ...world, impacts: undefined, spentMetal: undefined } }, 2));
 });

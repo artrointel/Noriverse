@@ -20,12 +20,15 @@ import { spriteCellSize } from './shadow.ts';
 import type { ShadowLight, ShadowMode, SpriteShadows } from './shadow.ts';
 import { enemyGroundRatio, explorerGroundRatio, fixtureGroundRatio } from './shadow-art.ts';
 import { makePixelPostProcess } from './pixel-post.ts';
-import { buildStageTerrain, drawLampGlow } from './stage-terrain.ts';
+import { buildStageTerrain } from './stage-terrain.ts';
 import { projectToScreen } from './camera.ts';
 import type { IndirectLighting, LightingOptions } from './gi.ts';
 import type { PilotFrame } from './coop.ts';
 import { sceneText, statusNamesEn, supportNamesEn } from './labels.ts';
 import type { GameLanguage } from './labels.ts';
+import { actorFrame } from './actor-sprites.ts';
+import type { ActorAtlases, ActorSource } from './actor-sprites.ts';
+import type { CombatEffects } from './combat-effects.ts';
 
 export type Phase = 'approach' | 'defense' | 'evacuate' | 'cleared' | 'defeated';
 export type ActorArt = Point & { kind: ExplorerKind | EnemyKind; aim: number; stride: number; pose?: number; hit: number; fallen?: number; poseTime?: number;
@@ -33,7 +36,7 @@ export type ActorArt = Point & { kind: ExplorerKind | EnemyKind; aim: number; st
 export type Trace = { from: Point; to: Point; life: number; hit: boolean; color: string; lift: number; gun: Gun; blocked: boolean; light?: boolean };
 export type MuzzleLight = { origin: Point; point: Point; emitter: Point; heading: number; life: number; duration: number;
   strength: number; color: string; wide: boolean; ballistic?: boolean; gun?: Gun };
-export type Spark = Point & { vx: number; vy: number; life: number; color: string };
+export type ImpactArt = Point & { life: number; duration: number; clip: 'energy' | 'impact' | 'ricochet'; scale: number };
 export type Warning = { from: Point; fill: number; color: string } & ({ to: Point; wide: boolean } | { radius: number });
 export type EnemyBolt = Point & { heading: number; color: string; lift: number };
 export type PropArt = Point & { kind: 'crate' | 'crystal'; bounds: Box; health: number; hit: number };
@@ -58,9 +61,10 @@ export type Frame = {
   slash?: { weapon?: Weapon; heading: number; progress: number; settle: number; direction: 1 | -1 };
   charge: number; gateTravel: number; time: number; actionTime: number;
   missionTime: number; missionKills: number;
-  aim: Point; pointerInside: boolean; mapMode: MapMode; flashlightOn: boolean; traces: Trace[]; sparks: Spark[]; warnings: Warning[];
+  aim: Point; pointerInside: boolean; mapMode: MapMode; flashlightOn: boolean; traces: Trace[]; impacts: ImpactArt[]; warnings: Warning[];
   mapLayer?: { content: Exclude<MapMode, 'off'>; opacity: number };
-  selection?: StageInteraction; bullets: (Pick<Bullet, 'x' | 'y' | 'heading' | 'lift' | 'traveled'> & { impact: Pick<Bullet['impact'], 'color'> })[]; spentMetal: SpentMetal[];
+  selection?: StageInteraction; bullets: (Pick<Bullet, 'x' | 'y' | 'heading' | 'lift' | 'traveled'> & { impact: Pick<Bullet['impact'], 'color'> })[];
+  spentMetal: Pick<SpentMetal, 'x' | 'y' | 'z' | 'age' | 'kind' | 'angle'>[];
   bolts: EnemyBolt[]; rings: (Point & { radius: number; life: number; color?: string })[];
   fieldShots: (Point & { weapon: Weapon; age: number; rising: number; flight?: number })[];
   devices: (Emplacement & { charge: number })[];
@@ -77,16 +81,11 @@ export type Frame = {
   externalResult?: boolean;
 };
 
-type ActorAtlases = {
-  crew: HTMLImageElement; locomotion: HTMLImageElement; verticalSolori: HTMLImageElement;
-  verticalMonsters: HTMLImageElement; diagonalSolori: HTMLImageElement; diagonalMonsters: HTMLImageElement;
-  enemyDirections: HTMLImageElement; enemies: HTMLImageElement; fallen: HTMLImageElement; swarm: HTMLImageElement;
-  kommi: HTMLImageElement; soloriArmed: HTMLImageElement; kommiArmed: HTMLImageElement;
-};
-type OutpostAtlases = ActorAtlases & {
+type OutpostAtlases = {
+  actors: ActorAtlases; effects: CombatEffects;
   outpost: HTMLImageElement; tiles: HTMLImageElement; gear: HTMLImageElement; setpieces: HTMLImageElement;
   equipment: HTMLImageElement; armory: HTMLImageElement; hands: HTMLImageElement; devices: HTMLImageElement; dummy: HTMLImageElement;
-  resident?: HTMLImageElement; fixtures?: HTMLImageElement;
+  fixtures?: HTMLImageElement;
 };
 
 const { width, height } = screen;
@@ -107,6 +106,7 @@ const enemyMuzzleTips = {
   scout: [[.286, .17], [.25, .19], [.025, .235], [.25, .19], [.286, .17], [.26, .025], [.045, -.10], [.26, .025]],
   sentinel: [[.34, .055], [.24, .12], [.12, .16], [.24, .12], [.34, .055], [.24, -.015], [-.10, -.02], [.24, -.015]],
 } as const;
+const spriteDirection = (heading: number) => Math.round(heading / (Math.PI / 4)) & 7;
 export const restartArea = { x: 179, y: 157, width: 122, height: 29 };
 const stageCopy = {
   '1-1': { arrival: '착륙대', relay: '발전기', exit: '승강기', mission: '복구 임무', interaction: '회로 퍼즐 열기', gate: '발전기 전력 필요', retry: '다시 탐사' },
@@ -161,7 +161,7 @@ function projectedGun(ctx: CanvasRenderingContext2D, atlas: CanvasImageSource, r
   }
 }
 
-function makeOutliner() {
+function makeOutliner(effects: CombatEffects) {
   const cache = new WeakMap<CanvasImageSource, Map<number, { edge: HTMLCanvasElement; tinted: HTMLCanvasElement }>>();
   return (ctx: CanvasRenderingContext2D, atlas: CanvasImageSource, row: number, frame: number, x: number, y: number, size: number) => {
     let frames = cache.get(atlas);
@@ -180,6 +180,10 @@ function makeOutliner() {
       variants = { edge: mask.canvas, tinted: tint.canvas };
       frames.set(label, variants);
     }
+    ctx.save();
+    ctx.globalAlpha *= .58;
+    effects.draw(ctx, 'selected', { x, y: y + size * .27 }, 0, size / 171, size / 430);
+    ctx.restore();
     const radius = 2;
     for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-.7, -.7], [.7, -.7], [-.7, .7], [.7, .7]]) {
       ctx.drawImage(variants.edge, x - size / 2 + dx * radius, y - size / 2 + dy * radius, size, size);
@@ -188,45 +192,21 @@ function makeOutliner() {
   };
 }
 
-const cellMeasurements = new WeakMap<CanvasImageSource, Map<number, { width: number; height: number }>>();
-let sampleCell: CanvasRenderingContext2D | undefined;
-
-function silhouette(atlas: CanvasImageSource, row: number, frame: number) {
-  let cells = cellMeasurements.get(atlas);
-  if (!cells) { cells = new Map(); cellMeasurements.set(atlas, cells); }
-  const key = row * 16 + frame;
-  const measured = cells.get(key);
-  if (measured !== undefined) return measured;
-  const sample = sampleCell ??= surface(PAD, PAD, true);
-  sample.clearRect(0, 0, PAD, PAD);
-  sample.drawImage(atlas, frame * PAD, row * PAD, PAD, PAD, 0, 0, PAD, PAD);
-  const { data } = sample.getImageData(0, 0, PAD, PAD);
-  let left = PAD, top = PAD, right = 0, bottom = 0;
-  for (let y = 0; y < PAD; y++) for (let x = 0; x < PAD; x++) {
-    if (data[(y * PAD + x) * 4 + 3] < 128) continue;
-    left = Math.min(left, x); right = Math.max(right, x);
-    top = Math.min(top, y); bottom = Math.max(bottom, y);
-  }
-  const bounds = { width: Math.max(1, right - left + 1), height: Math.max(1, bottom - top + 1) };
-  cells.set(key, bounds);
-  return bounds;
-}
-
-function normalizedEnemyScale(atlases: ActorAtlases, species: number, atlas: CanvasImageSource, row: number, frame: number, squash: number) {
-  const reference = silhouette(species < 2 ? atlases.crew : atlases.enemies, species < 2 ? species + 1 : species - 2, 0);
+function normalizedEnemyScale(atlases: ActorAtlases, species: number, source: ActorSource, row: number, frame: number, squash: number) {
+  const reference = actorFrame(atlases, species < 2 ? 'crew' : 'outpost-enemies', species < 2 ? species + 1 : species - 2, 0);
   const span = Math.max(reference.width, reference.height);
-  const pose = silhouette(atlas, row, frame);
+  const pose = actorFrame(atlases, source, row, frame);
   return { span, scale: span / Math.max(pose.width, pose.height * squash) };
 }
 
 function enemyMuzzle(atlases: ActorAtlases, point: Point, kind: RangedEnemy, heading: number) {
-  const direction = Math.round(heading / (Math.PI / 4)) & 7;
+  const direction = spriteDirection(heading);
   const vertical = direction === 2 || direction === 6, diagonal = direction % 2 === 1;
   const directional = vertical || diagonal;
   const row = newKinds.indexOf(kind), squash = directional ? .86 : 1;
-  const atlas = directional ? atlases.enemyDirections : atlases.enemies;
+  const source = directional ? 'enemy-directions' : 'outpost-enemies';
   const frame = directional ? (diagonal ? 2 : 0) + Number(direction >= 5) : 3;
-  const { scale } = normalizedEnemyScale(atlases, row + 2, atlas, row, frame, squash);
+  const { scale } = normalizedEnemyScale(atlases, row + 2, source, row, frame, squash);
   const size = sizes[kind] * scale, lift = size * .42 * squash;
   const [x, y] = enemyMuzzleTips[kind][direction];
   const ground = { x: point.x + x * size * (direction >= 3 && direction <= 5 ? -1 : 1), y: point.y + y * size * squash };
@@ -250,30 +230,27 @@ function panel(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h
   ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke();
 }
 
-function polyline(ctx: CanvasRenderingContext2D, path: Point[]) {
-  ctx.beginPath(); ctx.moveTo(path[0].x, path[0].y);
-  for (const point of path.slice(1)) ctx.lineTo(point.x, point.y);
-}
-
 function actorPose(atlases: ActorAtlases, actor: ActorArt, time: number, animation?: { walk?: number; roll?: Frame['roll']; armed?: boolean }) {
   const kind = actor.kind;
   const size = sizes[kind];
   const heading = animation?.roll?.heading ?? actor.aim;
-  const direction = Math.round(heading / (Math.PI / 4)) & 7;
+  const direction = spriteDirection(heading);
   const vertical = direction === 2 || direction === 6;
   const diagonal = direction % 2 === 1;
   const north = direction >= 5 ? 1 : 0;
   const flip = direction >= 3 && direction <= 5;
   const moving = actor.stride > .17;
-  let atlas = atlases.crew, row = 0, frame = actor.pose ?? 0;
+  let source: ActorSource = 'crew', row = 0, frame = actor.pose ?? 0;
+  const idle = moving || actor.pose || actor.fallen !== undefined || animation?.walk !== undefined || animation?.roll ? undefined : time;
   let squash = 1, tint = actor.hit > 0 ? 1.6 : 1;
   const strideFrame = Math.floor((actor.poseTime ?? time) * 9) % 2;
   if (kind === 'starTick' || kind === 'coralHopper' || kind === 'rimeSkitter') {
     const grounded = actor.fallen !== undefined && actor.fallen >= balance.fallen.collapse * .42;
     const directional = !grounded && (vertical || diagonal);
     const beat = (actor.poseTime ?? time) * 34;
-    return { atlas: atlases.swarm, row: swarmRows[kind] + (directional ? 3 : 0),
-      frame: grounded ? 3 : directional ? (diagonal ? 2 : 0) + north : moving ? 1 + Math.floor(beat / Math.PI) % 2 : 0,
+    const step = grounded ? 3 : directional ? (diagonal ? 2 : 0) + north : moving ? 1 + Math.floor(beat / Math.PI) % 2 : 0;
+    const cell = actorFrame(atlases, 'swarm', swarmRows[kind] + (directional ? 3 : 0), step, idle);
+    return { ...cell, lyingDown: grounded,
       size, anchor: size * 47 / 128, lift: moving && actor.fallen === undefined ? Math.abs(Math.sin(beat)) * 1.8 : 0,
       flip, squash: directional && moving && actor.fallen === undefined ? 1 - Math.abs(Math.sin(beat)) * .11 : 1,
       angle: 0, tint, groundRatio: enemyGroundRatio[kind][grounded ? 'falling' : 'upright'] };
@@ -281,38 +258,38 @@ function actorPose(atlases: ActorAtlases, actor: ActorArt, time: number, animati
   const roll = animation?.roll;
   const walk = animation?.walk;
   if (animation?.armed && (kind === 'solori' || kind === 'kommi')) {
-    atlas = kind === 'solori' ? atlases.soloriArmed : atlases.kommiArmed;
+    source = kind === 'solori' ? 'solori-armed' : 'kommi-armed';
     row = explorerRows[direction];
     frame = walk === undefined || walk % 3 === 0 ? 0 : walk < 3 ? 1 : 2;
   } else if (kind === 'solori') {
     if (diagonal) {
-      atlas = atlases.diagonalSolori; row = north + (roll ? 2 : 0);
+      source = 'solori-diagonal'; row = north + (roll ? 2 : 0);
       frame = roll ? [0, 1, 1, 2, 2, 3][roll.frame] : actor.pose ? 3 : walk === undefined ? 0 : [0, 1, 1, 0, 2, 2][walk];
     } else if (vertical) {
-      atlas = atlases.verticalSolori;
+      source = 'solori-vertical';
       row = north + (roll ? 2 : 0);
       frame = roll?.frame ?? (actor.pose ? 5 : walk === undefined ? 0 : [1, 2, 2, 3, 4, 4][walk]);
     } else if (roll || (!actor.pose && walk !== undefined)) {
-      atlas = atlases.locomotion;
+      source = 'solori-locomotion';
       row = roll ? 1 : 0;
       frame = roll?.frame ?? walk ?? 0;
     }
   } else if (kind === 'kommi') {
-    atlas = atlases.kommi;
+    source = 'kommi-crew';
     row = explorerRows[direction];
     frame = roll ? 3 : walk !== undefined ? (walk < 3 ? 1 : 2) : moving ? 1 + strideFrame : 0;
     if (actor.pose && !roll) squash = .88;
   } else if (kind === 'mite' || kind === 'boar') {
     const species = kind === 'mite' ? 0 : 1;
-    atlas = diagonal ? atlases.diagonalMonsters : vertical ? atlases.verticalMonsters : atlases.crew;
+    source = diagonal ? 'monsters-diagonal' : vertical ? 'monsters-vertical' : 'crew';
     row = diagonal || vertical ? species * 2 + north : species + 1;
     frame = actor.pose ?? (moving ? (kind === 'boar' && !diagonal ? 0 : 1) + strideFrame : 0);
   } else {
     row = newKinds.indexOf(kind);
-    atlas = atlases.enemies;
+    source = 'outpost-enemies';
     frame = actor.pose ?? (moving ? strideFrame + 1 : 0);
     if (diagonal || vertical) {
-      atlas = atlases.enemyDirections;
+      source = 'enemy-directions';
       frame = (diagonal ? 2 : 0) + north;
       if (actor.pose) { squash = .86; tint *= 1.18; }
     }
@@ -320,15 +297,15 @@ function actorPose(atlases: ActorAtlases, actor: ActorArt, time: number, animati
   let artScale = 1;
   if (kind !== 'solori' && kind !== 'kommi') {
     const species = kind === 'mite' ? 0 : kind === 'boar' ? 1 : 2 + newKinds.indexOf(kind);
-    const { span, scale } = normalizedEnemyScale(atlases, species, atlas, row, frame, squash);
+    const { span, scale } = normalizedEnemyScale(atlases, species, source, row, frame, squash);
     artScale = scale;
     if (actor.fallen !== undefined) {
       const widest = Math.max(...[0, 1, 2, 3].map(i => {
-        const measure = silhouette(atlases.fallen, species, i);
+        const measure = actorFrame(atlases, 'outpost-fallen', species, i);
         return Math.max(measure.width, measure.height);
       }));
       artScale = Math.min(1, span / widest);
-      atlas = atlases.fallen; row = species;
+      source = 'outpost-fallen'; row = species;
       frame = Math.min(3, Math.floor(actor.fallen / balance.fallen.collapse * 4));
       squash = 1; tint = 1;
     }
@@ -340,7 +317,8 @@ function actorPose(atlases: ActorAtlases, actor: ActorArt, time: number, animati
   const groundRatio = kind === 'solori' || kind === 'kommi'
     ? explorerGroundRatio[kind][roll && (kind === 'kommi' || roll.frame < 5) ? 'roll' : 'upright']
     : enemyGroundRatio[kind][actor.fallen === undefined ? 'upright' : 'falling'];
-  return { atlas, row, frame, size: size * artScale, anchor: anchor * artScale, lift, flip, squash, angle, tint, groundRatio };
+  return { ...actorFrame(atlases, source, row, frame, idle), lyingDown: actor.fallen !== undefined && frame >= 2,
+    size: size * artScale, anchor: anchor * artScale, lift, flip, squash, angle, tint, groundRatio };
 }
 
 type ActorPose = ReturnType<typeof actorPose>;
@@ -388,9 +366,8 @@ function makeActorPainter() {
 
 function drawActorShadow(shadows: SpriteShadows, actor: ActorArt, pose: ActorPose, alpha = 1) {
   const facing = pose.flip ? -1 : 1;
-  const lyingDown = actor.fallen !== undefined && pose.frame >= 2;
   shadows.sprite(pose.atlas, actorCenter(actor, pose), pose.size, [pose.row, pose.frame], {
-    angle: pose.angle, scaleX: facing, scaleY: pose.squash, scaleInScreenAxes: true, flat: lyingDown,
+    angle: pose.angle, scaleX: facing, scaleY: pose.squash, scaleInScreenAxes: true, flat: pose.lyingDown,
     opacity: .7 * alpha * corpseOpacity(actor), groundRatio: pose.groundRatio,
   });
 }
@@ -431,7 +408,7 @@ function gunPose(atlases: OutpostAtlases, frame: Frame) {
   return { atlas, row, cell, size, pose, projection, drawn, stats, center, gun, blade };
 }
 
-function drawGun(ctx: CanvasRenderingContext2D, frame: Frame, art: ReturnType<typeof gunPose>) {
+function drawGun(ctx: CanvasRenderingContext2D, frame: Frame, art: ReturnType<typeof gunPose>, effects: CombatEffects) {
   const { reload } = frame;
   const { atlas, row, cell, size, pose, projection, drawn, stats, center, blade } = art;
   ctx.save();
@@ -460,15 +437,16 @@ function drawGun(ctx: CanvasRenderingContext2D, frame: Frame, art: ReturnType<ty
   ctx.restore();
   if (!blade && drawn > 0) {
     const flash = frame.muzzleLights.find(light => light.gun === art.gun);
-    if (flash) drawMuzzleFlash(ctx, flash, art);
+    if (flash) drawMuzzleFlash(ctx, flash, effects, art);
   }
 }
 
-function drawArmedPlayer(ctx: CanvasRenderingContext2D, frame: Frame, body: ActorPose, weapon: ReturnType<typeof gunPose>, hands: HTMLImageElement) {
+function drawArmedPlayer(ctx: CanvasRenderingContext2D, frame: Frame, body: ActorPose, weapon: ReturnType<typeof gunPose>, hands: HTMLImageElement,
+  effects: CombatEffects) {
   const { player } = frame;
   const { size, pose, projection, center, blade } = weapon;
   const bodyPoint = actorCenter(player, body);
-  const cuffs = cuffPixels[player.kind][body.row as 0 | 1 | 2 | 3 | 4].map(([x, y]) => ({
+  const cuffs = cuffPixels[player.kind][explorerRows[spriteDirection(player.aim)]].map(([x, y]) => ({
     x: bodyPoint.x + (x - PAD / 2) * body.size / PAD * (body.flip ? -1 : 1),
     y: bodyPoint.y + (y - PAD / 2) * body.size / PAD,
   }));
@@ -495,30 +473,19 @@ function drawArmedPlayer(ctx: CanvasRenderingContext2D, frame: Frame, body: Acto
   }
 
   arm(farWrist, support, 6.2);
-  drawGun(ctx, frame, weapon);
+  drawGun(ctx, frame, weapon, effects);
   arm(wrist, main, 7);
 }
 
-function drawSlash(ctx: CanvasRenderingContext2D, frame: Frame) {
+function drawSlash(ctx: CanvasRenderingContext2D, frame: Frame, effects: CombatEffects) {
   if (!frame.slash) return;
   const { heading, progress, direction, weapon } = frame.slash;
-  const spec = weapon ? weapons[weapon] : { range: knife.reach, arc: knife.arc, color: knife.color };
+  const range = weapon ? weapons[weapon].range : knife.reach;
   const trail = progress - knife.windup / knife.duration;
   if (trail < 0 || trail > .56) return;
-  const { x, y } = frame.player;
-  const radius = spec.range * (.76 + Math.min(1, trail * 3) * .24);
-  const arc = spec.arc ?? knife.arc;
-  const start = heading - direction * arc;
-  const angle = start + direction * Math.min(1, trail * 3.6) * arc * 2;
-  ctx.save();
-  ctx.globalAlpha = (1 - trail / .56) * .8;
-  for (let i = 0; i < 3; i++) {
-    ctx.beginPath(); ctx.arc(x, y - 5, radius - i * 3, start, angle, direction < 0);
-    ctx.strokeStyle = i === 0 ? '#e3fff9' : spec.color;
-    ctx.lineWidth = i === 0 ? 2 : 1;
-    ctx.stroke();
-  }
-  ctx.restore();
+  const scale = range / 58;
+  effects.aim(ctx, weapon === 'axe' ? 'axe' : weapon === 'saber' ? 'saber' : 'knife',
+    { x: frame.player.x, y: frame.player.y - 5 }, heading, trail / .56, scale, scale, direction < 0);
 }
 
 function inventoryArt(atlases: OutpostAtlases, weapon: Weapon): [HTMLImageElement, number, number] {
@@ -760,38 +727,23 @@ function drawHud(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, atlas
   text(ctx, local('별길 탐사대', 'Startrail Crew') + `  /  ${stage.id}`, 240, 85, 11, ICE, 'center');
   text(ctx, frame.phase === 'cleared' ? local('구조 성공 · 첫 항로 복구', 'Expedition complete') : local('탐사 종료', 'Expedition ended'), 240, 106, 22, '#ffffff', 'center');
   text(ctx, local(`${Math.floor(frame.missionTime)}초  ·  퇴치 ${frame.missionKills}마리`, `${Math.floor(frame.missionTime)}s  ·  ${frame.missionKills} defeated`), 240, 134, 12, '#b8d6e2', 'center');
-  if (frame.phase === 'cleared') {
-    ctx.strokeStyle = '#88f4d2'; ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.moveTo(204, 152); ctx.quadraticCurveTo(240, 133, 276, 152); ctx.stroke();
-    for (const x of [204, 276]) { ctx.fillStyle = '#c2f8e1'; ctx.beginPath(); ctx.arc(x, 152, 3.5, 0, Math.PI * 2); ctx.fill(); }
-  }
+  if (frame.phase === 'cleared') atlases.effects.loop(ctx, 'ready', { x: width / 2, y: 150 }, frame.time, .45);
   const { x, y, width: w, height: h } = restartArea;
   const action = frame.phase === 'defeated' ? getStageCopy(stage, frame.language).retry : local('다시 탐사', 'New expedition');
   panel(ctx, x, y, w, h, '#7bd2dd'); text(ctx, `${action}   ↵`, x + w / 2, y + h / 2, 12, ICE, 'center');
 }
 
-function drawBallistics(ctx: CanvasRenderingContext2D, frame: Frame) {
+function drawBallistics(ctx: CanvasRenderingContext2D, frame: Frame, effects: CombatEffects) {
   for (const bullet of frame.bullets) {
     const head = { x: bullet.x, y: bullet.y - bullet.lift };
     const trail = onRay(head, bullet.heading + Math.PI, Math.min(bullet.traveled, 21));
-    const streak = ctx.createLinearGradient(trail.x, trail.y, head.x, head.y);
-    streak.addColorStop(0, '#f5b75c00'); streak.addColorStop(.38, '#f5b75c62'); streak.addColorStop(1, '#ffe1ad');
-    ctx.lineWidth = 1.65; ctx.strokeStyle = streak;
-    polyline(ctx, [trail, head]); ctx.stroke();
-    const rear = onRay(head, bullet.heading + Math.PI, Math.min(bullet.traveled, 2.8));
-    ctx.lineWidth = 1.65; ctx.strokeStyle = bullet.impact.color;
-    polyline(ctx, [rear, head]); ctx.stroke();
-    if (bullet.traveled < 2.8) {
-      ctx.fillStyle = bullet.impact.color; ctx.fillRect(head.x - .75, head.y - .75, 1.5, 1.5);
-    }
+    effects.beam(ctx, bullet.impact.color === weapons.orb.color || bullet.impact.color === weapons.frostTrap.color ? 'chill' : 'tracer',
+      trail, head, 4.5);
   }
   for (const piece of frame.spentMetal) {
-    const casing = piece.kind === 'case';
     ctx.save();
-    ctx.globalAlpha = Math.min(1, (2.4 - piece.age) * 2);
-    ctx.translate(Math.round(piece.x), Math.round(piece.y - piece.z)); ctx.rotate(piece.angle);
-    ctx.fillStyle = casing ? '#bd8950' : '#a99a89'; ctx.fillRect(-1, -1, casing ? 4 : 3, 2);
-    ctx.fillStyle = casing ? '#f1cb85' : '#d3c9b0'; ctx.fillRect(-1, -1, casing ? 3 : 2, 1);
+    ctx.globalAlpha *= Math.max(0, Math.min(1, (2.4 - piece.age) * 2));
+    effects.aim(ctx, piece.kind === 'case' ? 'casing' : 'metal', { x: piece.x, y: piece.y - piece.z }, piece.angle, 0);
     ctx.restore();
   }
 }
@@ -840,9 +792,7 @@ function drawSupport(ctx: CanvasRenderingContext2D, frame: Frame, atlases: Outpo
         ctx.restore();
       }
       if (frame.time >= unit.readyAt) {
-        const glow = ctx.createRadialGradient(0, 6.7, 1, 0, 6.7, 8);
-        glow.addColorStop(0, '#c5fff787'); glow.addColorStop(1, '#82f3ff00');
-        ctx.fillStyle = glow; ctx.fillRect(-8, -2, 16, 17);
+        atlases.effects.loop(ctx, 'beacon', { x: 0, y: 6.7 }, frame.time, .21);
       }
     }
     ctx.restore();
@@ -857,9 +807,7 @@ function drawSupport(ctx: CanvasRenderingContext2D, frame: Frame, atlases: Outpo
     ctx.save(); ctx.translate(point.x, point.y - 2 - lift);
     ctx.rotate(rotation);
     sprite(ctx, atlases.armory, 1, 2, 0, 0, 14);
-    const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 11 + Math.sin(frame.time * 9) * 2);
-    glow.addColorStop(0, airborne ? '#eaffc9ec' : '#efffd7be'); glow.addColorStop(1, '#baffb500');
-    ctx.fillStyle = glow; ctx.fillRect(-14, -14, 28, 28);
+    atlases.effects.loop(ctx, 'flare', { x: 0, y: 0 }, frame.time, airborne ? .65 : .52);
     ctx.restore();
   }
 }
@@ -899,9 +847,8 @@ function drawFieldEquipment(ctx: CanvasRenderingContext2D, atlases: OutpostAtlas
   for (const field of frame.supportFields) {
     if (!visible(field)) continue;
     if (field.kind === 'life') {
-      const range = supportSpecs.life.radius;
-      ctx.beginPath(); ctx.arc(field.x, field.y, range, 0, Math.PI * 2);
-      ctx.fillStyle = '#7dde8531'; ctx.strokeStyle = '#a8ffac97'; ctx.fill(); ctx.stroke();
+      atlases.effects.ring(ctx, 'lifeZone', field, supportSpecs.life.radius);
+      atlases.effects.loop(ctx, 'heal', field, frame.time, .47);
     }
     const [atlas, row, cell] = supportIcon(atlases, field.kind);
     sprite(ctx, atlas, row, cell, field.x, field.y - 8, 28);
@@ -913,30 +860,23 @@ function drawFieldEquipment(ctx: CanvasRenderingContext2D, atlases: OutpostAtlas
       shot.weapon === 'orb' ? 16 + Math.sin(shot.age * 8) * 3 :
       shot.flight !== undefined ? Math.sin(shot.flight * Math.PI) * 24 : shot.rising * 10;
     const size = shot.weapon === 'orb' ? 8 : shot.weapon === 'bounce' ? 5 : 4.5;
-    const color = weapons[shot.weapon].color;
     ctx.fillStyle = '#0b162577'; ctx.beginPath();
     ctx.ellipse(shot.x, shot.y + 2, size, size * .39, 0, 0, Math.PI * 2); ctx.fill();
     ctx.globalAlpha = shot.weapon === 'frostTrap' && shot.flight === undefined ? .5 + shot.rising * .5 : 1;
-    const y = shot.y - bob;
-    const glow = ctx.createRadialGradient(shot.x - size * .29, y - size * .4, 1, shot.x, y, size);
-    glow.addColorStop(0, '#fff'); glow.addColorStop(.35, color); glow.addColorStop(1, '#477891');
-    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(shot.x, y, size, 0, Math.PI * 2); ctx.fill();
-    if (shot.weapon === 'orb') {
-      ctx.strokeStyle = color; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.ellipse(shot.x, y, 12, 3.8, shot.age * 2, 0, Math.PI * 2); ctx.stroke();
-    }
+    const clip = shot.weapon === 'orb' ? 'iceOrb' : shot.weapon === 'bounce' ? 'bounce' : shot.weapon === 'grenade' ? 'grenade' : 'trap';
+    atlases.effects.loop(ctx, clip, { x: shot.x, y: shot.y - bob }, shot.age, size / 17);
     ctx.globalAlpha = 1;
   }
   ctx.restore();
 }
 
-function drawSniperGuide(ctx: CanvasRenderingContext2D, frame: Frame, held: ReturnType<typeof gunPose> | undefined) {
+function drawSniperGuide(ctx: CanvasRenderingContext2D, frame: Frame, held: ReturnType<typeof gunPose> | undefined, effects: CombatEffects) {
   if (!held || held.gun.weapon !== 'sniper' || frame.swapping || frame.slash) return;
   const from = held.pose.ground, heading = frame.player.aim;
   const reach = rayDistance(from, Math.cos(heading), Math.sin(heading), weapons.sniper.range, frame.blockers);
   ctx.save();
-  ctx.strokeStyle = '#ff696667'; ctx.lineWidth = .8;
-  polyline(ctx, [held.pose.muzzle, onRay(from, heading, reach)]); ctx.stroke();
+  ctx.globalAlpha *= .55;
+  effects.beam(ctx, 'sight', held.pose.muzzle, onRay(from, heading, reach), 2.6);
   ctx.restore();
 }
 
@@ -950,7 +890,7 @@ function drawTurretBarrel(ctx: CanvasRenderingContext2D, atlas: CanvasImageSourc
 
 const ballisticMuzzle = { reachScale: 2, intensityScale: 1.5 };
 
-function drawMuzzleFlash(ctx: CanvasRenderingContext2D, flash: MuzzleLight, held?: ReturnType<typeof gunPose>) {
+function drawMuzzleFlash(ctx: CanvasRenderingContext2D, flash: MuzzleLight, effects: CombatEffects, held?: ReturnType<typeof gunPose>) {
   const fade = flash.life / flash.duration;
   const pulse = held?.gun.weapon === 'pulse';
   const point = held?.pose.muzzle ?? flash.point;
@@ -972,14 +912,13 @@ function drawMuzzleFlash(ctx: CanvasRenderingContext2D, flash: MuzzleLight, held
     ctx.fillStyle = glow; ctx.fillRect(-glowReach, -glowReach, glowReach * 2, glowReach * 2);
   }
   ctx.globalAlpha *= Math.min(1, fade * 1.65);
-  ctx.beginPath(); ctx.moveTo(-2, 0); ctx.lineTo(4, -spread); ctx.lineTo(6, -spread * .35);
-  ctx.lineTo(reach, -1); ctx.lineTo(7, 1); ctx.lineTo(4, spread); ctx.closePath();
-  ctx.fillStyle = `rgba(${flash.color},.88)`; ctx.fill();
-  ctx.fillStyle = pulse ? '#e1fbff' : '#fff3d5'; ctx.fillRect(-1, -1, 6, 2);
+  const weapon = held?.gun.weapon;
+  const clip = flash.wide ? 'shotgun' : weapon === 'ak' || !flash.gun && flash.ballistic ? 'rifle' : flash.ballistic ? 'pistol' : 'energy';
+  effects.draw(ctx, clip, { x: 0, y: 0 }, 1 - fade, flash.wide ? .72 : .70);
   ctx.restore();
 }
 
-function drawMedicalBeam(ctx: CanvasRenderingContext2D, frame: Frame, held: ReturnType<typeof gunPose> | undefined) {
+function drawMedicalBeam(ctx: CanvasRenderingContext2D, frame: Frame, held: ReturnType<typeof gunPose> | undefined, effects: CombatEffects) {
   const beam = frame.medicalBeam;
   if (!beam || held?.gun.weapon !== 'medical' || held.blade) return;
   const { player, time } = frame;
@@ -989,21 +928,21 @@ function drawMedicalBeam(ctx: CanvasRenderingContext2D, frame: Frame, held: Retu
   const sway = Math.min(27, distance(source, target) * .36) * (.72 + Math.sin(time * 8) * .24);
   const lead = onRay(source, player.aim, beam.self ? 18 : Math.min(49, distance(source, target) * .55));
   const bend = onRay({ x: source.x + (target.x - source.x) * .7, y: source.y + (target.y - source.y) * .7 }, heading, sway);
-  ctx.save();
-  ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(source.x, source.y);
-  ctx.bezierCurveTo(lead.x, lead.y, bend.x, bend.y, target.x, target.y);
-  const palette = beam.enemy ? ['#60aaff35', '#8adeffb8', '#e7fbff'] : ['#43e5a843', '#75ffccc8', '#e8fff3'];
-  for (const [index, lineWidth] of [10, 4, 1.3].entries()) {
-    ctx.lineWidth = lineWidth * (1 + Math.sin(time * 12) * .13);
-    ctx.strokeStyle = palette[index]; ctx.stroke();
+  let previous = source;
+  const thickness = 6 + Math.sin(time * 12) * 1.5;
+  for (let i = 1; i <= 12; i++) {
+    const t = i / 12, s = 1 - t;
+    const next = {
+      x: s ** 3 * source.x + 3 * s * s * t * lead.x + 3 * s * t * t * bend.x + t ** 3 * target.x,
+      y: s ** 3 * source.y + 3 * s * s * t * lead.y + 3 * s * t * t * bend.y + t ** 3 * target.y,
+    };
+    effects.beam(ctx, beam.enemy ? 'chill' : 'medic', previous, next, thickness);
+    previous = next;
   }
-  ctx.beginPath(); ctx.arc(target.x, target.y, 3 + Math.sin(time * 12), 0, Math.PI * 2);
-  ctx.fillStyle = palette[1]; ctx.fill();
-  ctx.restore();
+  effects.loop(ctx, beam.enemy ? 'energy' : 'heal', target, time, .19);
 }
 
-function drawPulseTraces(ctx: CanvasRenderingContext2D, traces: readonly Trace[], crew: readonly PilotArt[]) {
+function drawPulseTraces(ctx: CanvasRenderingContext2D, traces: readonly Trace[], crew: readonly PilotArt[], effects: CombatEffects, time: number) {
   ctx.save();
   for (const trace of traces) {
     const held = crew.find(member => member.held?.gun === trace.gun)?.held;
@@ -1012,16 +951,14 @@ function drawPulseTraces(ctx: CanvasRenderingContext2D, traces: readonly Trace[]
     const end = { x: trace.to.x, y: trace.to.y - trace.lift };
     if (!trace.blocked && (end.x - start.x) * (trace.to.x - trace.from.x) + (end.y - start.y) * (trace.to.y - trace.from.y) > 0) {
       if (trace.gun.weapon === 'flame') {
-        const fade = ctx.createLinearGradient(start.x, start.y, end.x, end.y);
-        fade.addColorStop(0, '#fff2b994'); fade.addColorStop(.42, '#ff974b9e'); fade.addColorStop(1, '#f5592b00');
-        ctx.strokeStyle = fade; ctx.lineCap = 'round'; ctx.lineWidth = 7;
-        polyline(ctx, [start, end]); ctx.stroke();
+        if (trace.light) effects.aim(ctx, 'flames', start, Math.atan2(end.y - start.y, end.x - start.x), (time / 1.6) % 1,
+          distance(start, end) / 125, .59);
       } else {
-        polyline(ctx, [start, end]); ctx.lineWidth = 5.5; ctx.strokeStyle = trace.color + '70'; ctx.stroke();
-        ctx.lineWidth = 1; ctx.strokeStyle = trace.color; ctx.stroke();
+        effects.beam(ctx, trace.gun.weapon === 'sniper' ? 'sight' : 'pulse', start, end, 8);
       }
     }
-    if (trace.hit) { ctx.fillStyle = '#fff4c8'; ctx.fillRect(end.x - 2, end.y - 2, 4, 4); }
+    if (trace.hit && (trace.light || trace.gun.weapon !== 'flame')) effects.draw(ctx, trace.gun.weapon === 'pulse' ? 'energy' : 'impact',
+      end, 1 - trace.life / pulseLightDuration, .32);
   }
   ctx.restore();
 }
@@ -1043,7 +980,8 @@ function drawNoAmmo(ctx: CanvasRenderingContext2D, point: Point, hasInteraction:
   ctx.restore();
 }
 
-function drawOverlay(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, held: ReturnType<typeof gunPose> | undefined, stage: ExpeditionMap) {
+function drawOverlay(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, held: ReturnType<typeof gunPose> | undefined, stage: ExpeditionMap,
+  effects: CombatEffects) {
   const local = sceneText[frame.language];
   const { relay, gateCenter } = stage;
   const playerOnScreen = projectToScreen(frame.player, camera);
@@ -1102,37 +1040,44 @@ function drawOverlay(ctx: CanvasRenderingContext2D, frame: Frame, camera: Box, h
     if (frame.blockedStatus) {
       const { kind, time } = frame.blockedStatus;
       const rise = (hasInteraction ? 62 : 40) + (empty ? 19 : 0);
-      drawBlockedStatus(ctx, { x: playerOnScreen.x, y: playerOnScreen.y - rise }, kind, frame.time - time, frame.reducedMotion);
+      drawBlockedStatus(ctx, effects, { x: playerOnScreen.x, y: playerOnScreen.y - rise }, kind, frame.time - time, frame.reducedMotion);
     }
   }
   if (frame.showHealth) drawHealth(ctx, playerOnScreen, frame.hp);
 }
 
-function drawDanger(ctx: CanvasRenderingContext2D, frame: Frame) {
+function drawDanger(ctx: CanvasRenderingContext2D, frame: Frame, effects: CombatEffects) {
   if (frame.hitTint > 0) {
-    ctx.save(); ctx.scale(width, height);
-    const flash = ctx.createRadialGradient(.5, .5, 0, .5, .5, .58);
-    for (const [stop, weight] of [[0, .20], [.30, .29], [.56, .60], [.79, 1.14], [1, 1.75]]) {
-      flash.addColorStop(stop, `rgba(235,32,47,${frame.hitTint * weight})`);
-    }
-    ctx.fillStyle = flash; ctx.fillRect(0, 0, 1, 1);
+    ctx.save();
+    ctx.globalAlpha *= Math.min(1, frame.hitTint * 1.4);
+    effects.screen(ctx, 'danger', width, height);
     ctx.restore();
   }
   if (!frame.hp || frame.hp > balance.player.health * .32 || frame.phase === 'cleared') return;
   const urgency = 1 - frame.hp / (balance.player.health * .34);
   const pulse = (.5 + .5 * Math.sin(frame.time * (5.4 + urgency * 2))) ** 3;
   const edge = (.15 + urgency * .36) * (.82 + pulse * .4);
-  const gradient = ctx.createRadialGradient(width / 2, height / 2, height * .22, width / 2, height / 2, width * .55);
-  gradient.addColorStop(0, 'rgba(150,15,35,0)');
-  gradient.addColorStop(.47, `rgba(93,13,33,${edge * .28})`);
-  gradient.addColorStop(1, `rgba(175,11,40,${Math.min(.65, edge)})`);
-  ctx.fillStyle = gradient; ctx.fillRect(0, 0, width, height);
+  ctx.save();
+  ctx.globalAlpha *= Math.min(.65, edge);
+  effects.screen(ctx, 'danger', width, height);
+  ctx.restore();
+}
+
+function drawImpactEffects(ctx: CanvasRenderingContext2D, frame: Frame, effects: CombatEffects, visible: (point: Point) => boolean) {
+  for (const impact of frame.impacts) {
+    if (!visible(impact)) continue;
+    effects.draw(ctx, impact.clip, impact, 1 - impact.life / impact.duration, impact.scale);
+  }
+  for (const ring of frame.rings) if (visible(ring)) {
+    const phase = 1 - ring.life / (ring.color ? .48 : .4);
+    effects.draw(ctx, ring.color ? 'blast' : 'slam', ring, phase, ring.radius / 88);
+  }
 }
 
 export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: CanvasRenderingContext2D,
     atlases: OutpostAtlases & { roofs: HTMLImageElement; landmarks: HTMLImageElement; lamps: HTMLImageElement },
     shadows: SpriteShadows, gi: IndirectLighting, stage: ExpeditionMap) {
-  const { outpost, setpieces } = atlases;
+  const { outpost, setpieces, effects } = atlases;
   const debris = stage.id === '1-4';
   const { world, gate, relay, relayAccess, relayBody, lift } = stage;
   const contour = new Path2D();
@@ -1174,11 +1119,13 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
   }
   const sight = makeVisibility(ground, paintRelief, world, software, terrainScale);
   const drawActor = makeActorPainter();
-  const outline = makeOutliner();
-  const fixtures = stage.scenery.fixtures.map(fixture => ({
-    fixture, light: { origin: fixture.point, range: fixture.range, amount: fixture.intensity,
-      elevation: 38, stationary: true, color: fixture.color } satisfies ShadowLight,
-  }));
+  const outline = makeOutliner(effects);
+  const fixtures = stage.scenery.fixtures.map(fixture => {
+    const [red, , blue] = fixture.color.split(',').map(Number);
+    return { fixture, glow: red > blue ? 'warmLamp' as const : 'coldLamp' as const,
+      light: { origin: fixture.point, range: fixture.range, amount: fixture.intensity,
+        elevation: 38, stationary: true, color: fixture.color } satisfies ShadowLight };
+  });
   const fixturesNear = (camera: Box) => fixtures.filter(({ light: { origin, range } }) =>
     origin.x >= camera.x - range && origin.x <= camera.x + camera.width + range &&
     origin.y >= camera.y - range && origin.y <= camera.y + camera.height + range);
@@ -1269,12 +1216,15 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
     const visibleProps = frame.props.filter(prop => visible(prop, prop.bounds));
     const visibleActors = frame.actors.filter(actor => visible(actor)).map(actor => {
       const opacity = balance.beam.unlitEnemyOpacity;
-      return { actor, pose: actorPose(atlases, actor, frame.time), alpha: opacity + (1 - opacity) * Math.min(1, lit(actor) / .19) };
+      return { actor, pose: actorPose(atlases.actors, actor, frame.time), alpha: opacity + (1 - opacity) * Math.min(1, lit(actor) / .19) };
     });
     const ally = frame.ally && visible(frame.ally) ? frame.ally : undefined;
     const resident = frame.resident && visible(frame.resident) ? frame.resident : undefined;
     const dummy = frame.dummy && visible(frame.dummy) ? frame.dummy : undefined;
-    const allyPose = ally && actorPose(atlases, ally, frame.time);
+    const allyPose = ally && actorPose(atlases.actors, ally, frame.time);
+    const residentPose = resident && actorFrame(atlases.actors, 'observatory-resident', 0, 0, frame.time);
+    const residentCenter = resident && { x: resident.x,
+      y: resident.y - 12 - (resident.moving ? Math.abs(Math.sin(frame.time * 20)) * 3 : 0) };
     const crew = visibleCrew(frame, atlases, visible);
     const held = crew[0].held;
     const visibleSupplies = [...frame.supplies].filter(point => visible(point)).map(cache => ({ cache, x: cache.x, y: cache.y - 14 }));
@@ -1325,7 +1275,7 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
         { blocker: station.point.bounds, groundRatio: .24 });
     }
 
-    if (resident && atlases.resident) shadows.sprite(atlases.resident, { x: resident.x, y: resident.y - 12 }, 43, [0, 0], { groundRatio: .19 });
+    if (residentCenter && residentPose) shadows.sprite(residentPose.atlas, residentCenter, 43, [residentPose.row, residentPose.frame], { groundRatio: .19 });
     for (const cache of visibleSupplies) shadows.sprite(setpieces, cache, 44, [1, 0], { groundRatio: fixtureGroundRatio.supplies });
     drawCrewShadows(shadows, crew);
     if (ally && allyPose) drawActorShadow(shadows, ally, allyPose, ally.hp > 0 ? 1 : .55);
@@ -1355,26 +1305,19 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
       if (part.width > part.height) ctx.fillRect(part.x + 2, part.y + 3, Math.max(0, part.width - 4), 2);
       else ctx.fillRect(part.x + 3, part.y + 2, 2, Math.max(0, part.height - 4));
     }
-    if (powered) {
-      ctx.strokeStyle = '#98ffda'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(lift.x, lift.y, 24 + Math.sin(frame.time * 4) * 2, 0, Math.PI * 2); ctx.stroke();
-    }
+    if (powered) effects.ring(ctx, 'lift', lift, 24 + Math.sin(frame.time * 4) * 2);
     if (debris && frame.phase === 'defense' && distance(frame.player, relayAccess) < 250) {
-      ctx.strokeStyle = distance(frame.player, relayAccess) <= balance.relay.defenseRadius ? '#ffbc647d' : '#ff8955ba';
-      ctx.lineWidth = 1.5; ctx.setLineDash([6, 5]); ctx.beginPath();
-      ctx.arc(relayAccess.x, relayAccess.y, balance.relay.defenseRadius, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+      effects.ring(ctx, distance(frame.player, relayAccess) <= balance.relay.defenseRadius ? 'range' : 'hostileRange', relayAccess, balance.relay.defenseRadius);
     }
     for (const warning of frame.warnings) {
       if (!visible(warning.from)) continue;
       if ('radius' in warning) {
-        ctx.beginPath(); ctx.arc(warning.from.x, warning.from.y, warning.radius, 0, Math.PI * 2);
-        ctx.strokeStyle = `${warning.color}aa`; ctx.lineWidth = 2; ctx.setLineDash([5, 4]); ctx.stroke(); ctx.setLineDash([]);
-        ctx.beginPath(); ctx.arc(warning.from.x, warning.from.y, warning.radius * warning.fill, 0, Math.PI * 2);
-        ctx.fillStyle = `${warning.color}39`; ctx.fill();
+        effects.ring(ctx, 'hostileRange', warning.from, warning.radius);
+        effects.ring(ctx, 'hostileFill', warning.from, warning.radius * warning.fill);
       } else {
-        polyline(ctx, [warning.from, warning.to]);
-        ctx.strokeStyle = `rgba(244,115,102,${.16 + warning.fill * .29})`; ctx.lineWidth = warning.wide ? 27 : 4; ctx.stroke();
-        ctx.strokeStyle = warning.wide ? '#ffab82' : warning.color; ctx.lineWidth = 1;
-        ctx.setLineDash([4, 5]); ctx.stroke(); ctx.setLineDash([]);
+        ctx.globalAlpha = .35 + warning.fill * .55;
+        effects.beam(ctx, 'warning', warning.from, warning.to, warning.wide ? 27 : 5);
+        ctx.globalAlpha = 1;
       }
     }
     ctx.restore();
@@ -1387,37 +1330,32 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
 
     ctx.save(); ctx.translate(-camera.x, -camera.y);
     for (const pulse of alerts) {
-      ctx.globalAlpha = pulse.amount; polyline(ctx, [pulse.from, pulse.to]);
-      ctx.lineWidth = 6; ctx.strokeStyle = '#ff234a58'; ctx.stroke();
-      ctx.lineWidth = 2.8; ctx.strokeStyle = '#ff3756'; ctx.stroke();
-      ctx.lineWidth = .95; ctx.strokeStyle = '#fff0cf'; ctx.stroke();
-    }
-    for (const spark of frame.sparks) {
-      ctx.globalAlpha = Math.min(1, spark.life * 3);
-      ctx.fillStyle = spark.color; ctx.fillRect(spark.x, spark.y, 2, 2);
+      ctx.globalAlpha = Math.min(1, pulse.amount);
+      effects.beam(ctx, 'alert', pulse.from, pulse.to, 8);
     }
     ctx.globalAlpha = 1;
-    drawBallistics(ctx, frame);
+    drawBallistics(ctx, frame, effects);
     for (const bolt of frame.bolts) {
       const head = { x: bolt.x, y: bolt.y - bolt.lift };
-      const rear = onRay(head, bolt.heading + Math.PI, 8);
-      polyline(ctx, [rear, head]); ctx.lineWidth = 4; ctx.strokeStyle = `${bolt.color}88`; ctx.stroke();
-      ctx.fillStyle = bolt.color; ctx.fillRect(head.x - 1.5, head.y - 1.5, 3, 3);
+      effects.beam(ctx, 'enemy', onRay(head, bolt.heading + Math.PI, 10), head, 7);
     }
-    for (const ring of frame.rings) {
-      ctx.beginPath(); ctx.arc(ring.x, ring.y, ring.radius * Math.max(0, 1 - ring.life / (ring.color ? .48 : .4)), 0, Math.PI * 2);
-      ctx.globalAlpha = Math.min(1, ring.life / .4); ctx.strokeStyle = ring.color ?? '#b9eeff'; ctx.lineWidth = 4; ctx.stroke();
-    }
+    drawImpactEffects(ctx, frame, effects, visible);
     ctx.restore();
     const indirectMask = sight.coverUnseen(ctx, frame.player, camera, frame.blockers, lights, pulses, output.canvas, pixelStep, indirect,
       frame.flashlightOn ? { origin: lamp, heading: frame.player.aim } : undefined);
 
     // Test visibility at each foot or footprint. A raised sprite cannot be cut by its ground shadow.
     ctx.save(); ctx.translate(-camera.x, -camera.y);
-    for (const { fixture, light } of localFixtures) if (visible(fixture.point)) drawLampGlow(ctx, fixture, light.amount * directStrength);
+    for (const { fixture, light, glow } of localFixtures) if (directStrength > 0 && visible(fixture.point)) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha *= Math.min(1, light.amount * directStrength * 2.65);
+      effects.draw(ctx, glow, fixture.point, .16, .88);
+      ctx.restore();
+    }
     drawFieldEquipment(ctx, atlases, frame, visible);
-    drawSniperGuide(ctx, frame, held);
-    drawCrewEffects(ctx, frame, crew);
+    drawSniperGuide(ctx, frame, held, effects);
+    drawCrewEffects(ctx, frame, crew, effects);
     if (powered) for (const light of emergencyLights) {
       if (!visible(light)) continue;
       ctx.fillStyle = shuttleExit ? '#a2f7d9' : '#ffc17b'; ctx.fillRect(light.x - 4, light.y - 1, 8, 2);
@@ -1454,13 +1392,13 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
     if (dummy) {
       const { x, y } = dummy;
       ctx.drawImage(atlases.dummy, x - 21, y - 35, 42, 42);
-      drawStatuses(ctx, dummy, frame.time, dummy.statuses);
+      drawStatuses(ctx, effects, dummy, frame.time, dummy.statuses);
     }
-    if (resident && atlases.resident) {
-      const bob = resident.moving ? Math.abs(Math.sin(frame.time * 20)) * 3 : Math.sin(frame.time * 3) * .65;
-      const y = resident.y - 12 - bob;
-      if (frame.selection?.kind === 'resident') outline(ctx, atlases.resident, 0, 0, resident.x, y, 43);
-      else sprite(ctx, atlases.resident, 0, 0, resident.x, y, 43);
+    if (resident && residentCenter && residentPose) {
+      const { y } = residentCenter;
+      const { atlas, row, frame: cell } = residentPose;
+      if (frame.selection?.kind === 'resident') outline(ctx, atlas, row, cell, resident.x, y, 43);
+      else sprite(ctx, atlas, row, cell, resident.x, y, 43);
       if (resident.hiding) {
         ctx.fillStyle = '#f6c9eb'; ctx.font = `12px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText('…', resident.x, y - 22);
       }
@@ -1470,7 +1408,7 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
       'bounds' in object ? (.62 + lit(object, object.bounds) * .68 * directStrength) * sideLight(object, object.bounds) :
         object === frame.player ? 1 : sideLight(object));
     drawSupport(ctx, frame, atlases, visible, outline);
-    for (const flash of frame.muzzleLights) if (!flash.gun && visible(flash.emitter)) drawMuzzleFlash(ctx, flash);
+    for (const flash of frame.muzzleLights) if (!flash.gun && visible(flash.emitter)) drawMuzzleFlash(ctx, flash, effects);
     ctx.restore();
 
     if (indirect && indirectMask) {
@@ -1483,12 +1421,12 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
     hud.setTransform(hud.canvas.width / width, 0, 0, hud.canvas.height / height, 0, 0);
     hud.imageSmoothingEnabled = true;
     hud.imageSmoothingQuality = 'medium';
-    drawDanger(hud, frame);
+    drawDanger(hud, frame, effects);
     for (const prop of visibleProps) drawPropHealth(hud, prop, camera);
     if (ally && ally.hp > 0 && ally.hp < balance.player.health) drawHealth(hud, projectToScreen(ally, camera), ally.hp);
     for (const { actor, kit } of crew) if (kit.hp > 0 && kit.showHealth) drawHealth(hud, projectToScreen(actor, camera), kit.hp);
     if (dummy) drawHealth(hud, projectToScreen(dummy, camera), dummy.hp);
-    drawOverlay(hud, frame, camera, held, stage);
+    drawOverlay(hud, frame, camera, held, stage, effects);
     drawHud(hud, frame, camera, atlases, sight.wasSeen, contour, stage);
     if (frame.challengeLayer && frame.phase !== 'cleared' && frame.phase !== 'defeated') {
       hud.save();
@@ -1505,7 +1443,7 @@ export function makeOutpostRenderer(output: CanvasRenderingContext2D, hud: Canva
     }
   };
   return Object.assign(paint, { dispose: () => { sight.dispose(); paintRelief.dispose(); terrain.width = 0; },
-    enemyMuzzle: (point: Point, kind: RangedEnemy, heading: number) => enemyMuzzle(atlases, point, kind, heading) });
+    enemyMuzzle: (point: Point, kind: RangedEnemy, heading: number) => enemyMuzzle(atlases.actors, point, kind, heading) });
 }
 
 
@@ -1518,7 +1456,7 @@ function visibleCrew(frame: Frame, atlases: OutpostAtlases, visible: (point: Poi
   return pilots.map(kit => {
     const { player: actor } = kit;
     const held = !kit.challenge && !kit.roll && !actor.statuses?.some(effect => effect.kind === 'stun') ? gunPose(atlases, kit) : undefined;
-    return { kit, actor, held, pose: actorPose(atlases, actor, frame.time, { walk: kit.walkFrame, roll: kit.roll, armed: !!held }) };
+    return { kit, actor, held, pose: actorPose(atlases.actors, actor, frame.time, { walk: kit.walkFrame, roll: kit.roll, armed: !!held }) };
   });
 }
 
@@ -1534,11 +1472,11 @@ function drawCrewShadows(shadows: SpriteShadows, crew: readonly PilotArt[]) {
   }
 }
 
-function drawCrewEffects(ctx: CanvasRenderingContext2D, frame: Frame, crew: readonly PilotArt[]) {
-  drawPulseTraces(ctx, frame.traces, crew);
+function drawCrewEffects(ctx: CanvasRenderingContext2D, frame: Frame, crew: readonly PilotArt[], effects: CombatEffects) {
+  drawPulseTraces(ctx, frame.traces, crew, effects, frame.time);
   for (const { kit, held } of crew) {
-    drawSlash(ctx, kit);
-    drawMedicalBeam(ctx, kit, held);
+    drawSlash(ctx, kit, effects);
+    drawMedicalBeam(ctx, kit, held, effects);
   }
 }
 
@@ -1555,10 +1493,10 @@ function paintActorsByDepth(ctx: CanvasRenderingContext2D, crew: readonly PilotA
     if ('alpha' in object) ctx.globalAlpha *= object.alpha;
     const member = 'kit' in object ? object : undefined;
     const behind = actor.aim !== undefined && Math.sin(actor.aim) < -.55;
-    if (member?.held && behind) drawArmedPlayer(ctx, member.kit, pose, member.held, atlases.hands);
+    if (member?.held && behind) drawArmedPlayer(ctx, member.kit, pose, member.held, atlases.hands, atlases.effects);
     drawActor(ctx, actor, pose, lighting(actor));
-    if (member?.held && !behind) drawArmedPlayer(ctx, member.kit, pose, member.held, atlases.hands);
-    drawStatuses(ctx, actor, member?.kit.time ?? crew[0].kit.time, actor.statuses ?? [], actor.medicSlow);
+    if (member?.held && !behind) drawArmedPlayer(ctx, member.kit, pose, member.held, atlases.hands, atlases.effects);
+    drawStatuses(ctx, atlases.effects, actor, member?.kit.time ?? crew[0].kit.time, actor.statuses ?? [], actor.medicSlow);
     ctx.restore();
   }
 }
@@ -1601,6 +1539,7 @@ export function makeCruiserRenderer(output: CanvasRenderingContext2D, hud: Canva
     atlases: OutpostAtlases, shadows: SpriteShadows) {
   const post = makePixelPostProcess(output);
   const deck = atlases.tiles;
+  const effects = atlases.effects;
   const lamps = surface(deck.naturalWidth, deck.naturalHeight);
   const density = deck.naturalWidth / cruiserWorld.width;
   lamps.drawImage(deck, 0, 0);
@@ -1611,7 +1550,7 @@ export function makeCruiserRenderer(output: CanvasRenderingContext2D, hud: Canva
   for (const lamp of cruiserLights) deckLight(lamps, lamp, lamp.range, lamp.color, .53, cruiserWalls);
   lamps.globalCompositeOperation = 'source-over';
 
-  const outline = makeOutliner();
+  const outline = makeOutliner(effects);
   const drawActor = makeActorPainter();
   const lightBeam = makeBeamSprite();
   const inView = (point: Point, camera: Box, padding = 64) => point.x >= camera.x - padding && point.x < camera.x + camera.width + padding &&
@@ -1649,8 +1588,8 @@ export function makeCruiserRenderer(output: CanvasRenderingContext2D, hud: Canva
         Math.min(.94, flash.strength * 2.8) * (flash.life / flash.duration), frame.blockers, flash.heading, .43);
     }
     for (const trace of frame.traces) if (trace.light !== false) {
-      polyline(ctx, [trace.from, trace.to]); ctx.strokeStyle = '#66d9f43d';
-      ctx.lineWidth = 12; ctx.stroke();
+      ctx.globalAlpha = .37;
+      effects.beam(ctx, 'pulse', trace.from, trace.to, 15);
     }
     ctx.restore();
     const props = frame.props.filter(visible);
@@ -1665,33 +1604,22 @@ export function makeCruiserRenderer(output: CanvasRenderingContext2D, hud: Canva
     ctx.translate(-camera.x, -camera.y);
     for (const cache of frame.supplies) if (visible(cache)) sprite(ctx, atlases.setpieces, 1, 0, cache.x, cache.y - 14, 44);
     drawFieldEquipment(ctx, atlases, frame, visible);
-    const held = crew[0].held;
-    drawSniperGuide(ctx, frame, held);
-    drawBallistics(ctx, frame);
-    drawCrewEffects(ctx, frame, crew);
-    for (const ring of frame.rings) {
-      ctx.beginPath();
-      ctx.arc(ring.x, ring.y, ring.radius * Math.max(0, 1 - ring.life / .48), 0, Math.PI * 2);
-      ctx.lineWidth = 4; ctx.strokeStyle = ring.color ?? '#b9eeff'; ctx.globalAlpha = Math.min(1, ring.life / .4);
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-    for (const spark of frame.sparks) {
-      ctx.globalAlpha = Math.min(1, spark.life * 3);
-      ctx.fillStyle = spark.color;
-      ctx.fillRect(spark.x, spark.y, 2, 2);
-    }
-    ctx.globalAlpha = 1;
+    const held = crew[0]?.held;
+    drawSniperGuide(ctx, frame, held, effects);
+    drawBallistics(ctx, frame, effects);
+    drawCrewEffects(ctx, frame, crew, effects);
+    drawImpactEffects(ctx, frame, effects, visible);
     paintActorsByDepth(ctx, crew, [], props, drawActor, atlases, object =>
       'bounds' in object ? .71 : object === frame.player ? 1 : .86);
     drawSupport(ctx, frame, atlases, visible, outline);
-    for (const flash of frame.muzzleLights) if (!flash.gun && visible(flash.emitter)) drawMuzzleFlash(ctx, flash);
+    for (const flash of frame.muzzleLights) if (!flash.gun && visible(flash.emitter)) drawMuzzleFlash(ctx, flash, effects);
     ctx.restore();
     post.present(pixelStep);
     hud.resetTransform();
     hud.clearRect(0, 0, hud.canvas.width, hud.canvas.height);
     hud.setTransform(hud.canvas.width / screen.width, 0, 0, hud.canvas.height / screen.height, 0, 0);
     hud.imageSmoothingEnabled = true;
+    drawDanger(hud, frame, effects);
     for (const prop of props) drawPropHealth(hud, prop, camera);
     for (const { actor, kit } of crew) if (kit.showHealth) drawHealth(hud, projectToScreen(actor, camera), kit.hp);
     if (frame.selection && ['supply', 'ammo', 'turret'].includes(frame.selection.kind)) {
@@ -1734,5 +1662,5 @@ export function makeCruiserRenderer(output: CanvasRenderingContext2D, hud: Canva
     }
   };
   return Object.assign(paint, { dispose: () => { lamps.canvas.width = 0; lightBeam.width = 0; },
-    enemyMuzzle: (point: Point, kind: RangedEnemy, heading: number) => enemyMuzzle(atlases, point, kind, heading) });
+    enemyMuzzle: (point: Point, kind: RangedEnemy, heading: number) => enemyMuzzle(atlases.actors, point, kind, heading) });
 }

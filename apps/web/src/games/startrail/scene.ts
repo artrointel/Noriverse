@@ -1,22 +1,9 @@
 import Phaser from 'phaser';
-import crewUrl from '../../assets/startrail/crew.png';
-import locomotionUrl from '../../assets/startrail/solori-locomotion.png';
-import verticalSoloriUrl from '../../assets/startrail/solori-vertical.png';
-import verticalMonstersUrl from '../../assets/startrail/monsters-vertical.png';
-import diagonalSoloriUrl from '../../assets/startrail/solori-diagonal.png';
-import diagonalMonstersUrl from '../../assets/startrail/monsters-diagonal.png';
-import enemyDirectionsUrl from '../../assets/startrail/enemy-directions.png';
-import enemiesUrl from '../../assets/startrail/outpost-enemies.png';
-import fallenUrl from '../../assets/startrail/outpost-fallen.png';
-import swarmUrl from '../../assets/startrail/swarm.png';
 import setpiecesUrl from '../../assets/startrail/outpost-setpieces.png';
 import outpostUrl from '../../assets/startrail/expedition-props.png';
 import weaponsUrl from '../../assets/startrail/weapons.png';
 import armoryUrl from '../../assets/startrail/outpost-armory.png';
-import soloriArmedUrl from '../../assets/startrail/solori-armed.png';
 import puzzleUrl from '../../assets/startrail/relay-puzzle.jpg';
-import kommiUrl from '../../assets/startrail/kommi-crew.png';
-import kommiArmedUrl from '../../assets/startrail/kommi-armed.png';
 import handsUrl from '../../assets/startrail/explorer-hands.png';
 import devicesUrl from '../../assets/startrail/outpost-devices.png';
 import cruiserUrl from '../../assets/startrail/cruiser.jpg';
@@ -27,7 +14,6 @@ import equipmentUrl from '../../assets/startrail/expedition-equipment.png';
 import dummyUrl from '../../assets/startrail/medical-dummy.webp';
 import outpostComicUrl from '../../assets/startrail/comic-outpost.jpg';
 import observatoryComicUrl from '../../assets/startrail/comic-observatory.jpg';
-import residentUrl from '../../assets/startrail/observatory-resident.png';
 import observatorySetpiecesUrl from '../../assets/startrail/observatory-setpieces.png';
 import auroraComicUrl from '../../assets/startrail/comic-aurora.jpg';
 import auroraSetpiecesUrl from '../../assets/startrail/aurora-setpieces.png';
@@ -43,13 +29,16 @@ import { arrivalRadius, companionCombatWeight, concealed, EncounterDirector, enc
   openPath, partyEncounter, partyOutsideArrival, scaledPatrols, stageDefense } from './encounters.ts';
 import { StoryIntro } from './story.ts';
 import { LayerFade, SceneFade } from './scene-fade.ts';
+import { actorAtlasUrls } from './actor-sprites.ts';
+import { effectAtlasUrls, makeEffects } from './combat-effects.ts';
+import type { CombatEffects } from './combat-effects.ts';
 import { powerTransfer } from './power-transfer.ts';
 import { routeSignal } from './route-signal.ts';
 import { makeCruiserRenderer, makeOutpostRenderer, restartArea } from './render.ts';
 import { cameraView, maxCameraSpan, playerHitFeedback, projectToScreen, projectToWorld } from './camera.ts';
 import { createIndirectLighting } from './gi.ts';
 import type { LightingOptions } from './gi.ts';
-import type { ActorArt, EnemyBolt, Frame, MuzzleLight, Phase, ResidentArt, Spark, StageInteraction, Trace, Warning } from './render.ts';
+import type { ActorArt, EnemyBolt, Frame, ImpactArt, MuzzleLight, Phase, ResidentArt, StageInteraction, Trace, Warning } from './render.ts';
 import { createOutpostAudio, deviceVolume } from './sound.ts';
 import { piecePuzzle } from './puzzle.ts';
 import type { ChallengeFeedback, InteractionChallenge } from './challenge.ts';
@@ -237,6 +226,7 @@ export class OutpostScene extends Phaser.Scene {
   private get walkable() { return this.inCruiser ? cruiserWalkable : this.stage.walkable; }
   private get live() { return !this.externalPause && (!this.integrated || this.integrated.started()); }
   private renderOutpost!: ReturnType<typeof makeOutpostRenderer>;
+  private effects!: CombatEffects;
   private readonly shadows = createSpriteShadows();
   private readonly indirectLighting = createIndirectLighting();
   private lighting: LightingOptions = { mode: 'cascades', directStrength: .50, strength: .40, preview: false };
@@ -271,7 +261,7 @@ export class OutpostScene extends Phaser.Scene {
   private encounters = new EncounterDirector();
   private securityGate?: ReturnType<Phaser.Physics.Matter.Factory['rectangle']>;
   private traces: Trace[] = [];
-  private sparks: Spark[] = [];
+  private impacts: ImpactArt[] = [];
   private bullets: Bullet[] = [];
   private fieldShots: FieldShot[] = [];
   private spentMetal: SpentMetal[] = [];
@@ -308,25 +298,14 @@ export class OutpostScene extends Phaser.Scene {
   private restartRequested = false;
 
   preload() {
-    this.load.image('crew', crewUrl);
+    for (const [name, url] of Object.entries(actorAtlasUrls)) this.load.image(`actor-${name}`, url);
+    for (const [name, url] of Object.entries(effectAtlasUrls)) this.load.image(`effect-${name}`, url);
     this.load.image('weapons', weaponsUrl);
     this.load.image('armory', armoryUrl);
-    this.load.image('kommi', kommiUrl);
     this.load.image('devices', devicesUrl);
     this.load.image('expedition-equipment', equipmentUrl);
-    this.load.image('solori-locomotion', locomotionUrl);
-    this.load.image('solori-vertical', verticalSoloriUrl);
-    this.load.image('monsters-vertical', verticalMonstersUrl);
-    this.load.image('solori-diagonal', diagonalSoloriUrl);
-    this.load.image('monsters-diagonal', diagonalMonstersUrl);
-    this.load.image('enemy-directions', enemyDirectionsUrl);
-    this.load.image('outpost-enemies', enemiesUrl);
-    this.load.image('outpost-fallen', fallenUrl);
-    this.load.image('outpost-swarm', swarmUrl);
     this.load.image('outpost-setpieces', setpiecesUrl);
     this.load.image('outpost', outpostUrl);
-    this.load.image('solori-armed', soloriArmedUrl);
-    this.load.image('kommi-armed', kommiArmedUrl);
     this.load.image('explorer-hands', handsUrl);
     this.load.image('medical-dummy', dummyUrl);
     if (this.inCruiser) {
@@ -343,7 +322,6 @@ export class OutpostScene extends Phaser.Scene {
     this.load.image('terrain-roofs', terrainRoofsUrl);
     this.load.image('terrain-landmarks', terrainLandmarksUrl);
     this.load.image('terrain-lamps', terrainLampsUrl);
-    if (id === '1-2') this.load.image('resident', residentUrl);
     this.load.image('relay-puzzle', puzzleUrl);
   }
 
@@ -452,14 +430,13 @@ export class OutpostScene extends Phaser.Scene {
     const stage = this.stage;
     const { obstacles, gate, crates, crystals, landing } = stage;
     const surfaceStage = stage.id === '1-1';
+    this.effects = makeEffects({ ambient: this.texture('effect-ambient'), combat: this.texture('effect-combat') });
     const atlases = {
-      crew: this.texture('crew'), locomotion: this.texture('solori-locomotion'), verticalSolori: this.texture('solori-vertical'),
-      verticalMonsters: this.texture('monsters-vertical'), outpost: this.texture('outpost'), tiles: this.texture(this.inCruiser ? 'cruiser' : `tiles-${stage.id}`),
-      diagonalSolori: this.texture('solori-diagonal'), enemies: this.texture('outpost-enemies'), fallen: this.texture('outpost-fallen'), setpieces: this.texture('outpost-setpieces'),
-      diagonalMonsters: this.texture('monsters-diagonal'), enemyDirections: this.texture('enemy-directions'), swarm: this.texture('outpost-swarm'),
+      actors: { explorers: this.texture('actor-explorers'), enemies: this.texture('actor-enemies') },
+      effects: this.effects, outpost: this.texture('outpost'), tiles: this.texture(this.inCruiser ? 'cruiser' : `tiles-${stage.id}`),
+      setpieces: this.texture('outpost-setpieces'),
       gear: this.texture('weapons'), equipment: this.texture('expedition-equipment'), armory: this.texture('armory'), hands: this.texture('explorer-hands'),
-      kommi: this.texture('kommi'), soloriArmed: this.texture('solori-armed'), kommiArmed: this.texture('kommi-armed'), devices: this.texture('devices'),
-      dummy: this.texture('medical-dummy'), resident: !this.inCruiser && stage.id === '1-2' ? this.texture('resident') : undefined,
+      devices: this.texture('devices'), dummy: this.texture('medical-dummy'),
       fixtures: this.inCruiser || surfaceStage ? undefined : this.texture(`fixtures-${stage.id}`),
     };
     if (this.inCruiser) {
@@ -602,7 +579,7 @@ export class OutpostScene extends Phaser.Scene {
     this.closedWallGeometry = indexBlockers([...this.stage.obstacles, this.stage.gate]);
     indexBlockers(this.stage.obstacles);
     this.indirectLighting.reset();
-    this.props = []; this.enemies = []; this.traces = []; this.sparks = []; this.bullets = []; this.fieldShots = []; this.spentMetal = [];
+    this.props = []; this.enemies = []; this.traces = []; this.impacts = []; this.bullets = []; this.fieldShots = []; this.spentMetal = [];
     if (!this.inCruiser) this.enemyFlow = new EnemyFlow(this.stage);
     this.encounters = new EncounterDirector();
     this.fallen = []; this.bolts = []; this.rings = []; this.supplies = new Set(this.inCruiser ? [cruiserCache] : this.stage.caches);
@@ -923,7 +900,7 @@ export class OutpostScene extends Phaser.Scene {
     const clearance = rayDistance(this.pilot.body, dx, dy, step, blockers, 'front', radius);
     const speed = clearance / (1 - airFriction);
     this.pilot.body.setVelocity(dx * speed, dy * speed);
-    if (this.pilot.kind === 'kommi' && this.sparks.length < 300) this.burst(this.pilot.body, '#73dbf6', 1);
+    if (this.pilot.kind === 'kommi' && this.impacts.length < 24) this.burst(this.pilot.body, '#73dbf6', 1);
     if (clearance < .4 && step > .4) this.recoverRoll(roll.heading);
     return true;
   }
@@ -1503,10 +1480,11 @@ export class OutpostScene extends Phaser.Scene {
   }
 
   private burst(point: Point, color: string, count: number) {
-    for (let i = 0; i < count; i++) {
-      const velocity = onRay({ x: 0, y: 0 }, Math.random() * TAU, 10 + Math.random() * 58);
-      this.sparks.push({ x: point.x, y: point.y, vx: velocity.x, vy: velocity.y, life: .16 + Math.random() * .4, color });
-    }
+    if (this.impacts.length >= 72) this.impacts.shift();
+    const duration = Math.min(.45, .18 + count * .007);
+    const cold = parseInt(color.slice(5, 7), 16) > parseInt(color.slice(1, 3), 16);
+    const clip = cold ? 'energy' : count >= 7 ? 'impact' : 'ricochet';
+    this.impacts.push({ x: point.x, y: point.y, life: duration, duration, scale: Math.min(1.3, .36 + count * .025), clip });
   }
 
   private showHealthBar() {
@@ -1965,10 +1943,7 @@ export class OutpostScene extends Phaser.Scene {
     }
     this.traces = this.traces.filter(trace => (trace.life -= timestep) > 0);
     this.muzzleLights = this.muzzleLights.filter(flash => (flash.life -= timestep) > 0);
-    this.sparks = this.sparks.filter(spark => {
-      spark.x += spark.vx * timestep; spark.y += spark.vy * timestep;
-      return (spark.life -= timestep) > 0;
-    });
+    this.impacts = this.impacts.filter(impact => (impact.life -= timestep) > 0);
     this.updateBallistics();
     this.updateFieldShots();
     const blockers = this.blockerBoxes();
@@ -2083,8 +2058,7 @@ export class OutpostScene extends Phaser.Scene {
       this.hud.save();
       this.hud.resetTransform();
       this.hud.globalAlpha = opacity;
-      this.hud.fillStyle = '#020409';
-      this.hud.fillRect(0, 0, this.hud.canvas.width, this.hud.canvas.height);
+      this.effects.screen(this.hud, 'fade', this.hud.canvas.width, this.hud.canvas.height);
       this.hud.restore();
     }
     this.fadeWasVisible = opacity > 0;
@@ -2177,7 +2151,7 @@ export class OutpostScene extends Phaser.Scene {
       groundArms: this.groundArms, pointerInside: this.usingTouch ? this.touch.aiming : this.pointerInside,
       gateTravel: this.gateOpenedAt ? Phaser.Math.Clamp((this.elapsed - this.gateOpenedAt) / .36, 0, 1) : 0,
       charge: Math.min(1, this.relayTime / this.defenseDuration()),
-      time: this.elapsed, sparks: this.sparks, traces: this.traces, selection: this.selection(),
+      time: this.elapsed, impacts: this.impacts, traces: this.traces, selection: this.selection(),
       missionTime: (this.previousStage?.time ?? 0) + this.elapsed, missionKills: (this.previousStage?.kills ?? 0) + this.defeated,
       bullets: this.bullets, spentMetal: this.spentMetal, bolts: this.bolts, rings: this.rings,
       supplies: this.supplies, challenge: this.activeChallenge?.game, challengeLayer: this.challengeFade.layer,
@@ -2247,6 +2221,8 @@ export class OutpostScene extends Phaser.Scene {
       traces: frame.traces.slice(-12).map(trace => ({ ...trace, mount: mounts.get(trace.gun) })), bullets: frame.bullets.slice(-24).map(({ x, y, heading, lift, traveled, impact }) => ({ x, y, heading, lift, traveled, impact: { color: impact.color } })), rings: rings.slice(-12),
       muzzleLights: frame.muzzleLights.slice(-20).map(({ gun, ...light }) => ({ ...light, mount: gun && mounts.get(gun) })),
       bolts: frame.bolts.slice(-26).map(({ x, y, heading, color, lift }) => ({ x, y, heading, color, lift })),
+      impacts: frame.impacts.slice(-12),
+      spentMetal: frame.spentMetal.slice(-12).map(({ x, y, z, age, kind, angle }) => ({ x, y, z, age, kind, angle })),
     };
   }
 
@@ -2279,7 +2255,7 @@ export class OutpostScene extends Phaser.Scene {
       notice: world.noticeCopy && sceneText[this.storyLanguage](...world.noticeCopy),
       aim: touchOrMouse ?? projectToScreen(onRay(player, player.aim, 85), camera),
       pointerInside: this.usingTouch ? this.touch.aiming : this.pointerInside, mapMode, mapLayer: this.mapFade.layer, reducedMotion: this.reducedMotion.matches,
-      hitTint: player.hit * 1.8, sparks: [], spentMetal: [], turretHold: 0,
+      hitTint: player.hit * 1.8, impacts: world.impacts ?? [], spentMetal: world.spentMetal ?? [], turretHold: 0,
       lighting: this.lighting, shadowMode: this.shadowMode, externalResult: true };
     this.renderOutpost(frame, camera, this.pixelStep);
     if (this.inCruiser) this.paintCruiserMenu(frame, camera, own.loadout);
